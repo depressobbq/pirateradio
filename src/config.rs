@@ -49,10 +49,21 @@ impl Default for NetworkConfig {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SeedConfig {
-    #[serde(default)]
+    #[serde(default = "default_bootstrap_nodes")]
     pub bootstrap_nodes: Vec<String>,
+    #[serde(default = "default_seed_pool_urls")]
+    pub seed_pool_urls: Vec<String>,
+}
+
+impl Default for SeedConfig {
+    fn default() -> Self {
+        Self {
+            bootstrap_nodes: default_bootstrap_nodes(),
+            seed_pool_urls: default_seed_pool_urls(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -194,8 +205,20 @@ fn default_bind_addr() -> String {
 fn default_http_port() -> u16 {
     8080
 }
+fn default_bootstrap_nodes() -> Vec<String> {
+    vec!["157.245.173.170:9001".to_string()]
+}
+fn default_seed_pool_urls() -> Vec<String> {
+    vec![
+        "https://raw.githubusercontent.com/depressobbq/pirateradio/main/public_seeds.json"
+            .to_string(),
+    ]
+}
 fn default_stun_servers() -> Vec<String> {
-    vec!["stun.l.google.com:19302".to_string()]
+    vec![
+        "157.245.173.170:3478".to_string(),
+        "stun.l.google.com:19302".to_string(),
+    ]
 }
 fn default_scan_interval() -> u64 {
     5

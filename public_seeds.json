@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "updated_at": "2026-12-02T19:00:00Z",
+  "description": "Pirate Radio default public bootstrap relay pool. Edit this file on main to add, remove, or rotate public seed servers without rebuilding clients.",
+  "bootstrap_nodes": [
+    "157.245.173.170:9001"
+  ],
+  "stun_servers": [
+    "157.245.173.170:3478"
+  ],
+  "public_gateways": [
+    "http://157.245.173.170:8080"
+  ]
+}

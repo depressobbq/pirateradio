@@ -76,12 +76,103 @@ pub fn save_public_nodes(nodes: &[pirate_block::PublicNodeEntry]) {
 
 pub fn record_public_node(entry: &pirate_block::PublicNodeEntry) {
     let mut nodes = load_public_nodes();
-    if let Some(existing) = nodes.iter_mut().find(|n| n.node_id == entry.node_id) {
-        *existing = entry.clone();
-    } else {
-        nodes.push(entry.clone());
-    }
+    let norm_new = entry.public_addr.trim().trim_start_matches("tcp://");
+    nodes.retain(|n| {
+        n.node_id != entry.node_id
+            && (norm_new.is_empty() || n.public_addr.trim().trim_start_matches("tcp://") != norm_new)
+    });
+    nodes.push(entry.clone());
     save_public_nodes(&nodes);
+}
+
+/// Parses seed peer addresses from either:
+/// - a `public_seeds.json` pool document (`{"bootstrap_nodes": ["host:9001", ...]}`), or
+/// - a live Pirate Radio gateway `/api/network/public-nodes` document (`{"nodes": [{"public_addr": "..."}]}`).
+pub fn parse_seed_pool_json(val: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("bootstrap_nodes").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let clean = s.trim();
+                if !clean.is_empty() && !out.iter().any(|x| x == clean) {
+                    out.push(clean.to_string());
+                }
+            }
+        }
+    }
+    if let Some(arr) = val.get("nodes").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(s) = item.get("public_addr").and_then(|v| v.as_str()) {
+                let clean = s.trim();
+                if !clean.is_empty() && !out.iter().any(|x| x == clean) {
+                    out.push(clean.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Best-effort, offline-safe remote seed pool fetcher supporting both `http://` (native TCP)
+/// and `https://` (via OS `curl` without pulling OpenSSL/C TLS libraries into the binary).
+pub async fn fetch_seed_pool_url(url: &str) -> Vec<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.contains(['\r', '\n']) {
+        return Vec::new();
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let (host_port, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, "/"),
+        };
+        let host_with_port = if host_port.contains(':') {
+            host_port.to_string()
+        } else {
+            format!("{}:80", host_port)
+        };
+        if let Some(val) = fetch_http_json(&host_with_port, path).await {
+            return parse_seed_pool_json(&val);
+        }
+        return Vec::new();
+    }
+
+    if trimmed.starts_with("https://") {
+        let url_owned = trimmed.to_string();
+        let bytes_opt = tokio::task::spawn_blocking(move || {
+            let mut cmd = std::process::Command::new("curl");
+            cmd.args([
+                "--silent",
+                "--show-error",
+                "--fail",
+                "--location",
+                "--max-time",
+                "4",
+                "--max-filesize",
+                "262144",
+                "--",
+                &url_owned,
+            ]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+            cmd.output().ok().filter(|o| o.status.success()).map(|o| o.stdout)
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if let Some(bytes) = bytes_opt {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                return parse_seed_pool_json(&val);
+            }
+        }
+    }
+
+    Vec::new()
 }
 
 pub async fn fetch_http_json(url_or_addr: &str, path: &str) -> Option<serde_json::Value> {
@@ -680,6 +771,8 @@ pub async fn setup_networking(
                         );
 
                         let resp = TransportEvent::PeerExchangeResponse { peers: filtered };
+                        let public_pool: Vec<pirate_block::PublicNodeEntry> =
+                            load_public_nodes().into_iter().take(16).collect();
                         let s_resp = Arc::clone(&state_clone);
                         let t_resp = Arc::clone(&transport_clone);
                         tokio::spawn(async move {
@@ -687,8 +780,14 @@ pub async fn setup_networking(
                                 let mut guard = s_resp.lock().unwrap();
                                 guard.dht.record_failure(&requester);
                             } else {
-                                let mut guard = s_resp.lock().unwrap();
-                                guard.dht.record_success(&requester);
+                                {
+                                    let mut guard = s_resp.lock().unwrap();
+                                    guard.dht.record_success(&requester);
+                                }
+                                for entry in public_pool {
+                                    let ann = TransportEvent::PublicNodeAnnounce { entry };
+                                    let _ = t_resp.send_event(&requester, &ann).await;
+                                }
                             }
                         });
                     }
@@ -1835,5 +1934,35 @@ mod tests {
         assert!(!rl.allow("spammer_pubkey", 1.0));
         // Distinct legitimate peer still has its own independent bucket
         assert!(rl.allow("legit_peer_pubkey", 1.0));
+    }
+
+    #[test]
+    fn test_parse_seed_pool_json_both_formats() {
+        let seeds_doc = serde_json::json!({
+            "version": 1,
+            "bootstrap_nodes": ["157.245.173.170:9001", " seed2.example.org:9001 ", "157.245.173.170:9001"]
+        });
+        assert_eq!(
+            parse_seed_pool_json(&seeds_doc),
+            vec![
+                "157.245.173.170:9001".to_string(),
+                "seed2.example.org:9001".to_string(),
+            ]
+        );
+
+        let gateway_doc = serde_json::json!({
+            "count": 2,
+            "nodes": [
+                { "public_addr": "157.245.173.170:9001" },
+                { "public_addr": "203.0.113.50:9001" }
+            ]
+        });
+        assert_eq!(
+            parse_seed_pool_json(&gateway_doc),
+            vec![
+                "157.245.173.170:9001".to_string(),
+                "203.0.113.50:9001".to_string(),
+            ]
+        );
     }
 }

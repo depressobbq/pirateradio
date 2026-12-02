@@ -7,10 +7,13 @@ enable_multicast = true
 # public_addr = "203.0.113.50:9001"
 
 [seeds]
-# Add one or more seed peers (IP:PORT, DNS hostname:PORT, or pirate://...) so new nodes
-# automatically connect to your network on first launch.
-# Example: bootstrap_nodes = ["seed.mycrew.org:9001", "203.0.113.50:9001"]
-bootstrap_nodes = []
+# Default public bootstrap relays (IP:PORT, DNS hostname:PORT, or pirate://...).
+# Edit this list anytime to point at your own seed servers or clear it for private LAN-only use.
+bootstrap_nodes = ["157.245.173.170:9001"]
+# Dynamic seed pool URLs fetched on boot (best-effort, offline-safe).
+# Update public_seeds.json on GitHub (or host your own JSON URL) to rotate public servers
+# in the future without rebuilding clients. Set seed_pool_urls = [] to disable remote lookup.
+seed_pool_urls = ["https://raw.githubusercontent.com/depressobbq/pirateradio/main/public_seeds.json"]
 
 [storage]
 vault_db_path = "pirate_node_vault.db"
@@ -21,7 +24,7 @@ bind_address = "127.0.0.1"
 http_port = 8080
 
 [webrtc]
-stun_servers = ["stun.l.google.com:19302"]
+stun_servers = ["157.245.173.170:3478", "stun.l.google.com:19302"]
 
 [sneakernet]
 auto_export_pinned_sites = false

@@ -241,7 +241,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("===========================================================");
-    println!("                PIRATE RADIO NODE v0.1.2                   ");
+    println!("                PIRATE RADIO NODE v0.1.3                   ");
     println!("        Unstoppable Peer-to-Peer Censorship Resistance     ");
     println!("===========================================================");
 
@@ -454,18 +454,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         guard.public_addr = effective_public_addr.clone();
     }
 
-    // Resolve all bootstrap targets: CLI --join / --bootstrap + config.toml DNS/IP seeds + cached public nodes
+    // Resolve all bootstrap targets: CLI --join / --bootstrap + config.toml DNS/IP seeds
+    // + dynamic remote seed pool URLs + cached public_nodes.json
     let mut resolved_seeds: Vec<std::net::SocketAddr> = Vec::new();
     let mut raw_seed_specs: Vec<String> = cli_join_specs.clone();
     raw_seed_specs.extend(cfg.seeds.bootstrap_nodes.iter().cloned());
+    for pool_url in &cfg.seeds.seed_pool_urls {
+        let fetched = net::fetch_seed_pool_url(pool_url).await;
+        if !fetched.is_empty() {
+            println!(
+                "[Seeds] Loaded {} public relay seed(s) from {}",
+                fetched.len(),
+                pool_url
+            );
+            raw_seed_specs.extend(fetched);
+        }
+    }
     for entry in net::load_public_nodes() {
         if entry.node_id != node_id {
             raw_seed_specs.push(entry.public_addr);
         }
     }
+    let self_pub_resolved = match effective_public_addr.as_deref() {
+        Some(spec) => net::resolve_peer_spec(spec, actual_tcp_port).await.ok(),
+        None => None,
+    };
     for spec in raw_seed_specs {
         match net::resolve_peer_spec(&spec, 9001).await {
             Ok(sa) => {
+                if self_pub_resolved == Some(sa) {
+                    continue;
+                }
                 if !resolved_seeds.contains(&sa) {
                     resolved_seeds.push(sa);
                 }
