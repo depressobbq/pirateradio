@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Pirate Radio v0.1.0 — Release Packaging Script
+# Pirate Radio v0.1.1 — Release Packaging Script
 # Produces:
-#   1. dist/pirate-radio-v0.1.0-linux-x86_64              (raw headless Linux server binary)
-#   2. dist/pirate-radio-v0.1.0-linux-x86_64-server.tar.gz (server bundle + systemd + config)
-#   3. dist/Pirate_Radio-0.1.0-x86_64.AppImage            (desktop Linux AppImage, auto-opens browser)
-#   4. dist/pirate-radio-v0.1.0-windows-x86_64.exe        (raw Windows desktop executable)
-#   5. dist/pirate-radio-v0.1.0-windows-x86_64.zip        (Windows desktop bundle + launchers + config)
+#   1. dist/pirate-radio-v0.1.1-linux-x86_64              (raw headless Linux server binary)
+#   2. dist/pirate-radio-v0.1.1-linux-x86_64-server.tar.gz (server bundle + systemd + config)
+#   3. dist/Pirate_Radio-0.1.1-x86_64.AppImage            (desktop Linux AppImage, auto-opens browser)
+#   4. dist/pirate-radio-v0.1.1-windows-x86_64.exe        (raw Windows desktop executable)
+#   5. dist/pirate-radio-v0.1.1-windows-x86_64.zip        (Windows desktop bundle + launchers + config)
 #   6. dist/SHA256SUMS.txt                                (verified SHA-256 checksums)
 
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.1.1"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
