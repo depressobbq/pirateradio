@@ -41,11 +41,10 @@ jobs:
         with:
           ref: ${{ steps.meta.outputs.tag }}
 
-      - name: Install Rust stable + Windows GNU target
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.98.1 + Windows GNU target
+        uses: dtolnay/rust-toolchain@1.98.1
         with:
           targets: x86_64-pc-windows-gnu
-          components: clippy
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
@@ -58,10 +57,8 @@ jobs:
             binutils-mingw-w64-x86-64 \
             squashfs-tools
 
-      - name: Verify Clippy & full workspace test suite
-        run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+      - name: Run full workspace test suite
+        run: cargo test --workspace
 
       - name: Build Linux x86_64 release binaries (headless node + desktop status window)
         run: cargo build --release -p pirate-radio -p pirate-radio-desktop
@@ -102,8 +99,9 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          ./dist/pirate-radio-v${VERSION}-linux-x86_64 --help | head -n 5
-          ./dist/Pirate_Radio-${VERSION}-x86_64.AppImage --appimage-extract-and-run --help | head -n 5
+          ./dist/pirate-radio-v${VERSION}-linux-x86_64 --help >/dev/null
+          ./dist/Pirate_Radio-${VERSION}-x86_64.AppImage --appimage-extract-and-run --help >/dev/null
+          echo "[OK] All packaged artifacts verified"
 
       - name: Publish GitHub Release & upload binaries
         env:

@@ -17,8 +17,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable with clippy
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.98.1 with clippy
+        uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: clippy
 
