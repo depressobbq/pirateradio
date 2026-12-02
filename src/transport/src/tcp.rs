@@ -172,6 +172,8 @@ pub struct TcpTransportAdapter {
     pool: PeerPool,
     tx_frames: Arc<AtomicU64>,
     rx_frames: Arc<AtomicU64>,
+    tx_bytes: Arc<AtomicU64>,
+    rx_bytes: Arc<AtomicU64>,
     last_tx_ms: Arc<AtomicU64>,
     last_rx_ms: Arc<AtomicU64>,
     shutdown_tx: watch::Sender<bool>,
@@ -210,6 +212,8 @@ impl TcpTransportAdapter {
         let pool: PeerPool = Arc::new(Mutex::new(HashMap::new()));
         let tx_frames = Arc::new(AtomicU64::new(0));
         let rx_frames = Arc::new(AtomicU64::new(0));
+        let tx_bytes = Arc::new(AtomicU64::new(0));
+        let rx_bytes = Arc::new(AtomicU64::new(0));
         let last_tx_ms = Arc::new(AtomicU64::new(0));
         let last_rx_ms = Arc::new(AtomicU64::new(0));
         let mut task_handles = Vec::new();
@@ -218,8 +222,10 @@ impl TcpTransportAdapter {
         let tx_clone = tx.clone();
         let pool_accept = Arc::clone(&pool);
         let rx_frames_accept = Arc::clone(&rx_frames);
+        let rx_bytes_accept = Arc::clone(&rx_bytes);
         let last_rx_accept = Arc::clone(&last_rx_ms);
         let mut accept_shutdown_rx = shutdown_rx.clone();
+        let accept_sem = Arc::new(tokio::sync::Semaphore::new(512));
         let tcp_accept_task = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -228,13 +234,19 @@ impl TcpTransportAdapter {
                     }
                     accepted = listener.accept() => {
                         if let Ok((mut socket, src_addr)) = accepted {
+                            let Ok(permit) = Arc::clone(&accept_sem).try_acquire_owned() else {
+                                drop(socket);
+                                continue;
+                            };
                             let _ = socket.set_nodelay(true);
                             let tx_inner = tx_clone.clone();
                             let pool_inner = Arc::clone(&pool_accept);
                             let rx_f_inner = Arc::clone(&rx_frames_accept);
+                            let rx_b_inner = Arc::clone(&rx_bytes_accept);
                             let last_rx_inner = Arc::clone(&last_rx_accept);
                             let mut conn_shutdown_rx = accept_shutdown_rx.clone();
                             tokio::spawn(async move {
+                                let _conn_permit = permit;
                                 // Forward-secret X25519 + BLAKE3-AEAD transport handshake (PRX1)
                                 let mut client_hello = [0u8; HANDSHAKE_LEN];
                                 let hello_ok = tokio::select! {
@@ -301,6 +313,7 @@ impl TcpTransportAdapter {
                                     pool_inner,
                                     tx_inner,
                                     rx_f_inner,
+                                    rx_b_inner,
                                     last_rx_inner,
                                     conn_shutdown_rx,
                                     true,
@@ -397,6 +410,8 @@ impl TcpTransportAdapter {
             pool,
             tx_frames,
             rx_frames,
+            tx_bytes,
+            rx_bytes,
             last_tx_ms,
             last_rx_ms,
             shutdown_tx,
@@ -404,10 +419,13 @@ impl TcpTransportAdapter {
         })
     }
 
-    pub fn traffic_counters(&self) -> (u64, u64, u64, u64) {
+    /// Returns `(tx_frames, rx_frames, tx_bytes, rx_bytes, last_tx_ms, last_rx_ms)`.
+    pub fn traffic_counters(&self) -> (u64, u64, u64, u64, u64, u64) {
         (
             self.tx_frames.load(Ordering::Relaxed),
             self.rx_frames.load(Ordering::Relaxed),
+            self.tx_bytes.load(Ordering::Relaxed),
+            self.rx_bytes.load(Ordering::Relaxed),
             self.last_tx_ms.load(Ordering::Relaxed),
             self.last_rx_ms.load(Ordering::Relaxed),
         )
@@ -430,6 +448,7 @@ impl TcpTransportAdapter {
         pool: PeerPool,
         tx_inner: broadcast::Sender<TransportEvent>,
         rx_frames: Arc<AtomicU64>,
+        rx_bytes: Arc<AtomicU64>,
         last_rx_ms: Arc<AtomicU64>,
         mut conn_shutdown_rx: watch::Receiver<bool>,
         register_advertised_aliases: bool,
@@ -453,7 +472,9 @@ impl TcpTransportAdapter {
             let mut buf = vec![0u8; len];
             let body_ok = tokio::select! {
                 _ = conn_shutdown_rx.changed() => false,
-                res = rd.read_exact(&mut buf) => res.is_ok(),
+                res = tokio::time::timeout(Duration::from_secs(30), rd.read_exact(&mut buf)) => {
+                    matches!(res, Ok(Ok(_)))
+                }
             };
             if !body_ok {
                 break;
@@ -465,6 +486,7 @@ impl TcpTransportAdapter {
             };
             rx_seq = rx_seq.wrapping_add(1);
             rx_frames.fetch_add(1, Ordering::Relaxed);
+            rx_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
             last_rx_ms.store(Self::now_millis(), Ordering::Relaxed);
 
             if let Ok(mut event) = serde_json::from_slice::<TransportEvent>(&plaintext) {
@@ -473,6 +495,17 @@ impl TcpTransportAdapter {
                 // Alias CGNAT / firewalled peer's advertised address to this exact open inbound socket
                 // so replies, gossip, DMs, and blocks return without requiring inbound port forwarding!
                 if register_advertised_aliases {
+                    // For inbound connections with no direct_addr on BridgeConnect/BridgeAck,
+                    // stamp remote_src so relay/peer nodes always know the exact pooled socket!
+                    match &mut event {
+                        TransportEvent::BridgeConnect { direct_addr, .. }
+                        | TransportEvent::BridgeAck { direct_addr, .. }
+                            if direct_addr.is_none() =>
+                        {
+                            *direct_addr = Some(PeerAddress::Tcp(remote_src));
+                        }
+                        _ => {}
+                    }
                     let adv_opt = match &event {
                         TransportEvent::Ping {
                             listening_addr: PeerAddress::Tcp(a),
@@ -482,6 +515,14 @@ impl TcpTransportAdapter {
                         }
                         | TransportEvent::BlockRequest {
                             requester: PeerAddress::Tcp(a),
+                            ..
+                        }
+                        | TransportEvent::BridgeConnect {
+                            direct_addr: Some(PeerAddress::Tcp(a)),
+                            ..
+                        }
+                        | TransportEvent::BridgeAck {
+                            direct_addr: Some(PeerAddress::Tcp(a)),
                             ..
                         } => Some(*a),
                         _ => None,
@@ -503,6 +544,10 @@ impl TcpTransportAdapter {
                                 }
                                 TransportEvent::BlockRequest { requester, .. } => {
                                     *requester = PeerAddress::Tcp(remote_src);
+                                }
+                                TransportEvent::BridgeConnect { direct_addr, .. }
+                                | TransportEvent::BridgeAck { direct_addr, .. } => {
+                                    *direct_addr = Some(PeerAddress::Tcp(remote_src));
                                 }
                                 _ => {}
                             }
@@ -543,11 +588,104 @@ impl TcpTransportAdapter {
         self.pool.lock().await.len()
     }
 
+    /// Returns `true` if there is already an open full-duplex encrypted TCP stream to `addr`.
+    pub async fn is_pooled(&self, addr: SocketAddr) -> bool {
+        self.pool.lock().await.contains_key(&addr)
+    }
+
+    /// Returns all currently open pooled encrypted TCP peer addresses.
+    pub async fn pooled_peer_addrs(&self) -> Vec<SocketAddr> {
+        self.pool.lock().await.keys().copied().collect()
+    }
+
+    /// Fast non-blocking-friendly probe: verifies direct reachability to `addr` within `timeout`,
+    /// establishes & pools the encrypted full-duplex PRX1 stream if not yet pooled, and returns
+    /// the measured round-trip latency in milliseconds (or `None` if firewalled / unreachable).
+    pub async fn probe_and_connect_direct(&self, addr: SocketAddr, timeout: Duration) -> Option<u32> {
+        let already_pooled = self.is_pooled(addr).await;
+        if already_pooled {
+            let started = std::time::Instant::now();
+            if tokio::time::timeout(timeout, TcpStream::connect(addr))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .is_some()
+            {
+                return Some(started.elapsed().as_millis().max(1) as u32);
+            }
+            // Peer is already connected inbound to us (CGNAT peer -> relay/direct), so the pooled
+            // stream is live even though new outbound dials fail. Estimate conservatively (25 ms)
+            // rather than falsely claiming 1 ms LAN speed!
+            return Some(25);
+        }
+
+        let started = std::time::Instant::now();
+        if self.connect_full_duplex_with_timeout(addr, timeout).await.is_ok() {
+            // TCP SYN-ACK + PRX1 hello is ~2 RTTs; estimate 1-RTT cleanly with >=1ms floor
+            let ms = (started.elapsed().as_millis() / 2).max(1) as u32;
+            Some(ms)
+        } else {
+            None
+        }
+    }
+
+    /// Sends `event` ONLY if an open pooled encrypted TCP stream already exists for `addr`.
+    /// Never blocks on a slow 5-second TCP connect timeout for firewalled/CGNAT addresses.
+    pub async fn send_event_if_pooled(
+        &self,
+        addr: SocketAddr,
+        event: &TransportEvent,
+    ) -> Result<(), String> {
+        let payload = serde_json::to_vec(event).map_err(|e| e.to_string())?;
+        if payload.len() > MAX_FRAME_SIZE {
+            return Err(format!(
+                "Event payload exceeds max frame size ({} bytes)",
+                payload.len()
+            ));
+        }
+        let writer_opt = {
+            let pool = self.pool.lock().await;
+            pool.get(&addr).cloned()
+        };
+        let Some(writer_arc) = writer_opt else {
+            return Err(format!("No open pooled stream for {}", addr));
+        };
+        let mut peer = writer_arc.lock().await;
+        match Self::write_encrypted_frame(&mut peer, &payload, addr).await {
+            Ok(()) => {
+                self.tx_frames.fetch_add(1, Ordering::Relaxed);
+                self.tx_bytes
+                    .fetch_add((payload.len() + 36) as u64, Ordering::Relaxed);
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                self.last_tx_ms.store(now_ms, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(e) => {
+                drop(peer);
+                let mut pool = self.pool.lock().await;
+                pool.retain(|_, v| !Arc::ptr_eq(v, &writer_arc));
+                Err(e.to_string())
+            }
+        }
+    }
+
     async fn connect_full_duplex(
         &self,
         addr: SocketAddr,
     ) -> Result<Arc<Mutex<EncryptedPeerWriter>>, Box<dyn std::error::Error + Send + Sync>> {
-        let mut stream = tokio::time::timeout(TCP_CONNECT_TIMEOUT, TcpStream::connect(addr))
+        self.connect_full_duplex_with_timeout(addr, TCP_CONNECT_TIMEOUT)
+            .await
+    }
+
+    async fn connect_full_duplex_with_timeout(
+        &self,
+        addr: SocketAddr,
+        timeout: Duration,
+    ) -> Result<Arc<Mutex<EncryptedPeerWriter>>, Box<dyn std::error::Error + Send + Sync>> {
+        let mut stream = tokio::time::timeout(timeout, TcpStream::connect(addr))
             .await
             .map_err(|_| format!("TCP connect timed out to {}", addr))??;
         let _ = stream.set_nodelay(true);
@@ -560,7 +698,7 @@ impl TcpTransportAdapter {
         client_hello[4..36].copy_from_slice(&client_pub);
 
         let mut server_hello = [0u8; HANDSHAKE_LEN];
-        tokio::time::timeout(TCP_CONNECT_TIMEOUT, async {
+        tokio::time::timeout(timeout, async {
             stream.write_all(&client_hello).await?;
             stream.flush().await?;
             stream.read_exact(&mut server_hello).await
@@ -600,6 +738,7 @@ impl TcpTransportAdapter {
         let pool_clone = Arc::clone(&self.pool);
         let tx_clone = self.tx.clone();
         let rx_f_clone = Arc::clone(&self.rx_frames);
+        let rx_b_clone = Arc::clone(&self.rx_bytes);
         let last_rx_clone = Arc::clone(&self.last_rx_ms);
         let shutdown_rx = self.shutdown_tx.subscribe();
         let wh_clone = Arc::clone(&write_handle);
@@ -613,6 +752,7 @@ impl TcpTransportAdapter {
                 pool_clone,
                 tx_clone,
                 rx_f_clone,
+                rx_b_clone,
                 last_rx_clone,
                 shutdown_rx,
                 false,
@@ -668,23 +808,26 @@ impl TransportAdapter for TcpTransportAdapter {
                     .is_ok()
                 {
                     self.tx_frames.fetch_add(1, Ordering::Relaxed);
+                    self.tx_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
                     self.last_tx_ms.store(Self::now_millis(), Ordering::Relaxed);
                     return Ok(());
                 }
                 drop(writer);
                 let mut pool = self.pool.lock().await;
-                if let Some(curr) = pool.get(addr) {
-                    if Arc::ptr_eq(curr, &writer_arc) {
-                        pool.remove(addr);
-                    }
-                }
+                pool.retain(|_, v| !Arc::ptr_eq(v, &writer_arc));
             }
 
             // Slow path: dial a fresh full-duplex encrypted TCP connection, register it, and send.
             let writer_arc = self.connect_full_duplex(*addr).await?;
             let mut writer = writer_arc.lock().await;
-            Self::write_encrypted_frame(&mut writer, &payload, *addr).await?;
+            if let Err(e) = Self::write_encrypted_frame(&mut writer, &payload, *addr).await {
+                drop(writer);
+                let mut pool = self.pool.lock().await;
+                pool.retain(|_, v| !Arc::ptr_eq(v, &writer_arc));
+                return Err(e);
+            }
             self.tx_frames.fetch_add(1, Ordering::Relaxed);
+            self.tx_bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);
             self.last_tx_ms.store(Self::now_millis(), Ordering::Relaxed);
         }
         Ok(())

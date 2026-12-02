@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SoundWave • Peer-Hosted Music & Audio</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#111114; --panel:#1b1b20; --border:#2e2e36; --text:#f4f4f6; --muted:#9ca3af; --orange:#ff5500; }
     * { box-sizing:border-box; }
@@ -18,13 +20,13 @@
     .btn.secondary { background:#2a2a33; color:#fff; }
     .track-card { display:flex; gap:16px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:14px; align-items:center; flex-wrap:wrap; }
     .cover { width:84px; height:84px; border-radius:8px; background:#09090b; display:flex; align-items:center; justify-content:center; font-size:2rem; object-fit:cover; flex-shrink:0; }
-    .player-bar { position:fixed; bottom:0; left:0; right:0; background:#18181d; border-top:1px solid var(--border); padding:10px 24px; display:flex; align-items:center; gap:16px; z-index:40; flex-wrap:wrap; }
+    .player-bar { position:fixed; bottom:0; left:0; right:0; background:var(--panel); border-top:1px solid var(--border); padding:10px 24px; display:flex; align-items:center; gap:16px; z-index:40; flex-wrap:wrap; }
     .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:50; }
     .modal { width:min(520px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
     .hidden { display:none !important; }
   </style>
 </head>
-<body>
+<body data-pr-app="sound">
   <header>
     <div class="brand">🎵 SoundWave <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P Music &amp; Audio</span></div>
     <div class="nav">
@@ -92,6 +94,7 @@
   <script>
     let currentTracks = [];
     const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    const safeBlob = u => (window.PirateShell && window.PirateShell.safeBlobUrl ? window.PirateShell.safeBlobUrl(u) : (/^\/blob\/[a-fA-F0-9]{64}$/.test(String(u||'')) ? u : ''));
 
     async function loadTracks() {
       const q = document.getElementById('sw-q').value.trim();
@@ -104,26 +107,37 @@
         box.innerHTML = '<div style="color:var(--muted);padding:24px;">No peer-hosted tracks yet. Click <strong>⬆ Upload Track</strong> to drop the first release!</div>';
         return;
       }
-      box.innerHTML = currentTracks.map((t, idx) => `
+      box.innerHTML = currentTracks.map((t, idx) => {
+        const coverUrl = safeBlob(t.cover_url);
+        return `
         <div class="track-card">
-          ${t.cover_url ? `<img class="cover" src="${esc(t.cover_url)}" alt="">` : `<div class="cover">🎧</div>`}
+          ${coverUrl ? `<img class="cover" src="${esc(coverUrl)}" alt="">` : `<div class="cover">🎧</div>`}
           <div style="flex:1;min-width:220px;">
             <div style="font-weight:800;font-size:1.05rem;">${esc(t.title)}</div>
             <div style="color:var(--muted);font-size:0.86rem;">${esc(t.artist)} ${t.album ? '• ' + esc(t.album) : ''} • ${esc(t.genre)}</div>
             <div style="color:var(--muted);font-size:0.8rem;margin-top:4px;">▶ ${t.plays} plays • ❤️ ${t.likes} likes • uploaded by @${esc(t.author_handle)}</div>
             <div style="display:flex;gap:6px;margin-top:8px;">
               <input id="cm-${esc(t.id)}" placeholder="Drop a track comment..." style="flex:1;padding:6px 10px;font-size:0.84rem;" />
-              <button class="btn secondary" style="padding:6px 12px;font-size:0.82rem;" onclick="commentTrack('${esc(t.id)}')">Comment</button>
+              <button class="btn secondary" style="padding:6px 12px;font-size:0.82rem;" data-cm-id="${esc(t.id)}">Comment</button>
             </div>
-            ${(t.comments || []).slice(0,3).map(c => `<div style="font-size:0.8rem;color:#cbd5e1;margin-top:4px;"><strong>@${esc(c.author_handle)}</strong>: ${esc(c.body)}</div>`).join('')}
+            ${(t.comments || []).slice(0,3).map(c => `<div style="font-size:0.8rem;color:var(--text);opacity:0.88;margin-top:4px;"><strong>@${esc(c.author_handle)}</strong>: ${esc(c.body)}</div>`).join('')}
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
-            <button class="btn secondary" onclick="likeTrack('${esc(t.id)}')">❤️ ${t.likes}</button>
-            <button class="btn" onclick="playTrackByIdx(${idx})">▶ Play</button>
+            <button class="btn secondary" data-like-id="${esc(t.id)}">❤️ ${t.likes}</button>
+            <button class="btn" data-play-idx="${idx}">▶ Play</button>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
+    document.getElementById('tracks-list').addEventListener('click', e => {
+      const cm = e.target.closest('button[data-cm-id]');
+      if (cm) { commentTrack(cm.getAttribute('data-cm-id')); return; }
+      const lk = e.target.closest('button[data-like-id]');
+      if (lk) { likeTrack(lk.getAttribute('data-like-id')); return; }
+      const pl = e.target.closest('button[data-play-idx]');
+      if (pl) { playTrackByIdx(Number(pl.getAttribute('data-play-idx'))); }
+    });
 
     function playTrackByIdx(idx) {
       if (currentTracks[idx]) playTrack(currentTracks[idx]);
@@ -131,9 +145,11 @@
 
     function playTrack(t) {
       const el = document.getElementById('audio-el');
+      const safeAudio = safeBlob(t.audio_url);
+      if (!safeAudio) return;
       document.getElementById('now-title').textContent = t.title;
       document.getElementById('now-artist').textContent = `${t.artist} (${t.genre})`;
-      el.src = t.audio_url;
+      el.src = safeAudio;
       el.play().catch(() => {});
       fetch(`/api/sound/track/${encodeURIComponent(t.id)}/play`, { method: 'POST' }).catch(() => {});
     }
@@ -166,14 +182,23 @@
       const cov = document.getElementById('ut-cover').files[0];
       if (cov) fd.append('cover', cov);
       st.textContent = 'Hashing audio to BLAKE3 vault & announcing...';
-      const res = await fetch('/api/sound/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (data.success) {
-        document.getElementById('modal-up').classList.add('hidden');
-        st.textContent = '';
-        loadTracks();
-      } else {
-        st.textContent = data.error || 'Upload failed';
+      try {
+        const res = await fetch('/api/sound/upload', { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          document.getElementById('ut-title').value = '';
+          document.getElementById('ut-artist').value = '';
+          document.getElementById('ut-album').value = '';
+          document.getElementById('ut-audio').value = '';
+          document.getElementById('ut-cover').value = '';
+          document.getElementById('modal-up').classList.add('hidden');
+          st.textContent = '';
+          loadTracks();
+        } else {
+          st.textContent = data.error || `Upload failed (${res.status})`;
+        }
+      } catch (e) {
+        st.textContent = 'Upload failed: ' + (e.message || e);
       }
     };
     document.getElementById('sw-q').oninput = loadTracks;

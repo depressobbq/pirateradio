@@ -94,42 +94,73 @@ impl SneakernetEngine {
             blocks,
         };
 
-        // Serialize to JSON and compress via Gzip
+        // Serialize to JSON, compress via Gzip, and seal with mandatory BLAKE3-AEAD encryption
+        // so `.radio` sneakernet packs NEVER contain plaintext JSON on USB sticks or SD cards!
         let json_data = serde_json::to_vec(&bundle)?;
-        let file_path = format!("./radio_out/{}", output_filename);
-        let out_file = File::create(&file_path)?;
-        let mut encoder = GzEncoder::new(out_file, Compression::default());
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(&json_data)?;
-        encoder.finish()?;
+        let compressed = encoder.finish()?;
+
+        let link_key = pirate_block::derive_prlp_link_key(None);
+        let sealed = pirate_block::seal_prlp_payload(&link_key, &compressed);
+        fs::create_dir_all("./radio_out")?;
+        let file_path = format!("./radio_out/{}", output_filename);
+        let mut out_file = File::create(&file_path)?;
+        out_file.write_all(b"PRB2")?;
+        out_file.write_all(&sealed)?;
+        out_file.flush()?;
 
         Ok(file_path)
     }
 
-    /// Decompresses and ingresses a `.radio` BBS pack into local storage & routing tables
+    /// Decrypts, decompresses (with a 64 MiB gzip-bomb cap), verifies, and ingresses a `.radio` BBS pack
     pub fn ingest_bundle<P: AsRef<Path>>(
         state: &Arc<Mutex<NodeState>>,
         path: P,
     ) -> Result<usize, Box<dyn std::error::Error>> {
-        let file = File::open(path)?;
-        let mut decoder = GzDecoder::new(file);
+        let mut raw_bytes = Vec::new();
+        File::open(path)?
+            .take(64 * 1024 * 1024)
+            .read_to_end(&mut raw_bytes)?;
+
+        if raw_bytes.len() < 4 || &raw_bytes[..4] != b"PRB2" {
+            return Err("Rejected unencrypted or malformed .radio bundle (expected PRB2 AEAD format)".into());
+        }
+        let link_key = pirate_block::derive_prlp_link_key(None);
+        let compressed = pirate_block::open_prlp_payload(&link_key, &raw_bytes[4..])
+            .map_err(|_| "AEAD authentication failed on .radio bundle")?;
+
+        let decoder = GzDecoder::new(compressed.as_slice());
         let mut decompressed_data = Vec::new();
-        decoder.read_to_end(&mut decompressed_data)?;
+        // Hard 64 MiB cap to defeat gzip-bomb OOM attacks
+        decoder
+            .take(64 * 1024 * 1024)
+            .read_to_end(&mut decompressed_data)?;
 
         let bundle: SneakernetBundle = serde_json::from_slice(&decompressed_data)?;
         let mut ingressed_items = 0;
 
         let mut guard = state.lock().unwrap();
 
-        // 1. Ingress peer addresses into local DHT bridge
-        for peer in bundle.peers {
+        // 1. Ingress bounded peer addresses into local DHT bridge (cap at 64 per bundle)
+        for peer in bundle.peers.into_iter().take(64) {
             guard.dht.add_peer(peer);
         }
 
-        // 2. Merge vector clocks
-        guard.clock.merge(&bundle.vector_clock);
+        // 2. Merge bounded vector clocks (skip oversized poisoned clock maps)
+        if bundle.vector_clock.clock.len() <= 256 {
+            guard.clock.merge(&bundle.vector_clock);
+        }
 
-        // 3. Ingress PNS claims (checking cryptographic validity and sequence freshness)
+        // 3. Ingress PNS claims (checking cryptographic validity, block list, and sequence freshness)
         for claim in bundle.pns_claims {
+            if crate::apps::curation::is_author_blocked_in_vault(
+                &guard.vault,
+                &claim.owner_pubkey,
+                &claim.handle,
+            ) {
+                continue;
+            }
             let existing = guard.vault.resolve_pns_claim(&claim.handle).ok().flatten();
             if claim
                 .validate_against_existing(existing.as_ref(), 3)
@@ -142,9 +173,17 @@ impl SneakernetEngine {
             }
         }
 
-        // 4. Ingress channel messages (checking digital signatures)
+        // 4. Ingress channel messages (checking digital signatures, size limit & block list)
         for msg in bundle.channel_messages {
-            if msg.verify().is_ok() && guard.vault.store_channel_message(&msg).is_ok() {
+            if msg.content.len() <= 32 * 1024
+                && !crate::apps::curation::is_author_blocked_in_vault(
+                    &guard.vault,
+                    &msg.author_pubkey,
+                    &msg.author_handle,
+                )
+                && msg.verify().is_ok()
+                && guard.vault.store_channel_message(&msg).is_ok()
+            {
                 guard.tick_clock();
                 ingressed_items += 1;
             }
@@ -193,5 +232,114 @@ pub async fn run_sneakernet_worker(state: Arc<Mutex<NodeState>>, scan_interval_s
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pirate_block::Block;
+    use pirate_identity::SecureIdentity;
+    use pirate_storage::{SqliteVault, VaultConfig};
+
+    #[test]
+    fn test_sneakernet_bundle_is_aead_encrypted_and_rejects_plaintext_gzip() {
+        let vault_src = SqliteVault::new(VaultConfig {
+            max_capacity_bytes: 2 * 1024 * 1024,
+            db_path: ":memory:".to_string(),
+        })
+        .unwrap();
+        let id_src = SecureIdentity::generate().unwrap();
+        let pk_src = pirate_block::to_hex(&id_src.signing_key.verifying_key().to_bytes());
+        let src_state = Arc::new(Mutex::new(NodeState::new(
+            vault_src,
+            pk_src,
+            id_src,
+            "airgap_sender".to_string(),
+        )));
+
+        let canary = b"CANARY_SECRET_RADIO_PAYLOAD_999";
+        let block = Block::new(canary.to_vec()).unwrap();
+        {
+            let mut g = src_state.lock().unwrap();
+            let claim = pirate_pns::HandleClaim::mine_genesis(
+                "airgap_site".to_string(),
+                &g.identity.signing_key,
+                block.cid,
+                4,
+            );
+            g.vault.store_block(&block, true).unwrap();
+            g.vault.store_pns_claim(&claim).unwrap();
+        }
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_dir = std::env::temp_dir().join(format!("pirate_sneakernet_test_{}", ts));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let out_name = format!("encrypted_pack_{}.radio", ts);
+
+        let written_path = SneakernetEngine::create_bundle(
+            &src_state,
+            &Config::default(),
+            vec!["airgap_site".to_string()],
+            &out_name,
+        )
+        .unwrap();
+        let raw_bytes = fs::read(&written_path).unwrap();
+
+        // Must carry PRB2 encrypted magic header and ZERO plaintext leakage
+        assert!(raw_bytes.starts_with(b"PRB2"), "Bundle must start with PRB2 AEAD header");
+        assert!(
+            !raw_bytes.windows(canary.len()).any(|w| w == canary),
+            "Raw .radio bundle must NEVER expose plaintext payload bytes"
+        );
+        assert!(
+            !raw_bytes.starts_with(&[0x1f, 0x8b]),
+            "Bundle must not be raw unencrypted gzip"
+        );
+
+        // Fresh air-gapped node must cleanly decrypt and ingest the bundle
+        let vault_dst = SqliteVault::new(VaultConfig {
+            max_capacity_bytes: 2 * 1024 * 1024,
+            db_path: ":memory:".to_string(),
+        })
+        .unwrap();
+        let id_dst = SecureIdentity::generate().unwrap();
+        let pk_dst = pirate_block::to_hex(&id_dst.signing_key.verifying_key().to_bytes());
+        let dst_state = Arc::new(Mutex::new(NodeState::new(
+            vault_dst,
+            pk_dst,
+            id_dst,
+            "airgap_receiver".to_string(),
+        )));
+
+        let ingested = SneakernetEngine::ingest_bundle(&dst_state, &written_path).unwrap();
+        assert!(ingested >= 1);
+        let recovered = dst_state
+            .lock()
+            .unwrap()
+            .vault
+            .get_block(&block.cid)
+            .expect("Encrypted bundle block must be recovered");
+        assert_eq!(recovered.data, canary);
+
+        // Forged unencrypted gzip JSON bundle MUST be rejected!
+        let plaintext_path = tmp_dir.join("unencrypted_legacy.radio");
+        {
+            let f = File::create(&plaintext_path).unwrap();
+            let mut enc = GzEncoder::new(f, Compression::default());
+            enc.write_all(br#"{"peers":[],"vector_clock":{},"claims":[],"blocks":[],"channel_messages":[]}"#)
+                .unwrap();
+            enc.finish().unwrap();
+        }
+        assert!(
+            SneakernetEngine::ingest_bundle(&dst_state, &plaintext_path).is_err(),
+            "Unencrypted plaintext gzip .radio bundle MUST be rejected"
+        );
+
+        let _ = fs::remove_file(&written_path);
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

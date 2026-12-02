@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sovereign Curation • Content Filters &amp; Feed Algorithm</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#0d1117; --panel:#161b22; --panel2:#1f2630; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#38bdf8; --teal:#14b8a6; --amber:#f59e0b; --danger:#ef4444; }
     * { box-sizing:border-box; }
@@ -19,7 +21,7 @@
     h2 { margin:0 0 8px; font-size:1.05rem; }
     p.sub { margin:0 0 14px; font-size:0.84rem; color:var(--muted); line-height:1.45; }
     label.check { display:flex; align-items:center; gap:10px; padding:8px 10px; background:var(--panel2); border:1px solid var(--border); border-radius:8px; margin-bottom:8px; cursor:pointer; font-size:0.88rem; }
-    input[type="text"], input[type="number"], textarea { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font:inherit; }
+    main input[type="text"], main input[type="number"], main textarea { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font:inherit; }
     .slider-row { margin-bottom:12px; }
     .slider-head { display:flex; justify-content:space-between; font-size:0.86rem; margin-bottom:4px; }
     input[type="range"] { width:100%; accent-color:var(--accent); }
@@ -31,7 +33,7 @@
     .status { font-size:0.84rem; color:var(--teal); min-height:1.2em; margin-top:10px; }
   </style>
 </head>
-<body>
+<body data-pr-app="curation">
   <header>
     <div class="brand">🎛️ Sovereign Curation <span style="font-size:0.75rem;color:var(--teal);font-weight:700;">Local Filters &amp; Resettable Algorithm</span></div>
     <div class="nav">
@@ -178,12 +180,14 @@
       document.getElementById('int-count').textContent = p.interaction_count || 0;
       const cats = Object.entries(p.category_weights || {}).sort((a,b) => b[1]-a[1]).slice(0, 8);
       const tags = Object.entries(p.tag_weights || {}).sort((a,b) => b[1]-a[1]).slice(0, 8);
-      if (cats.length === 0 && tags.length === 0) {
+      const creators = Object.entries(p.creator_weights || {}).sort((a,b) => b[1]-a[1]).slice(0, 8);
+      if (cats.length === 0 && tags.length === 0 && creators.length === 0) {
         document.getElementById('learned-box').innerHTML = 'Neutral — no learned bias yet.';
       } else {
         document.getElementById('learned-box').innerHTML =
           cats.map(([k, v]) => `<span class="chip">📂 ${esc(k)}: <strong>+${v.toFixed(1)}</strong></span>`).join('') +
-          tags.map(([k, v]) => `<span class="chip">#${esc(k)}: <strong>+${v.toFixed(1)}</strong></span>`).join('');
+          tags.map(([k, v]) => `<span class="chip">#${esc(k)}: <strong>+${v.toFixed(1)}</strong></span>`).join('') +
+          creators.map(([k, v]) => `<span class="chip">👤 ${esc(k.slice(0,10))}...: <strong>+${v.toFixed(1)}</strong></span>`).join('');
       }
 
       const muted = Object.entries(p.muted_pubkeys || {});
@@ -196,7 +200,7 @@
           <span class="chip">
             🚫 <strong>@${esc(handle)}</strong>
             <span style="color:var(--muted);font-size:0.74rem;">(${esc(pk.slice(0,10))}...)</span>
-            <button class="btn secondary" style="padding:2px 8px;font-size:0.74rem;" onclick="unblockPeer('${esc(pk)}', '${esc(handle)}')">Unblock</button>
+            <button class="btn secondary" style="padding:2px 8px;font-size:0.74rem;" data-unblock-pk="${esc(pk)}" data-unblock-handle="${esc(handle)}">Unblock</button>
           </span>
         `).join('');
         const knownHandles = new Set(muted.map(([, h]) => String(h || '').toLowerCase()));
@@ -206,20 +210,24 @@
             <span class="chip">
               🚫 <strong>@${esc(h)}</strong>
               <span style="color:var(--muted);font-size:0.74rem;">(pre-emptive handle block)</span>
-              <button class="btn secondary" style="padding:2px 8px;font-size:0.74rem;" onclick="unblockPeer('', '${esc(h)}')">Unblock</button>
+              <button class="btn secondary" style="padding:2px 8px;font-size:0.74rem;" data-unblock-pk="" data-unblock-handle="${esc(h)}">Unblock</button>
             </span>
           `).join('');
         mBox.innerHTML = pkChips + handleOnlyChips;
       }
     }
+    document.getElementById('muted-list').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-unblock-handle]');
+      if (btn) unblockPeer(btn.getAttribute('data-unblock-pk') || '', btn.getAttribute('data-unblock-handle') || '');
+    });
 
     async function unblockPeer(pk, handle) {
-      await fetch('/api/curation/block', {
+      const res = await fetch('/api/curation/block', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pubkey: pk || '', handle: handle || '', blocked: false })
       });
-      document.getElementById('block-msg').textContent = '✅ User unblocked.';
+      document.getElementById('block-msg').textContent = res.ok ? '✅ User unblocked.' : `Failed to unblock (${res.status})`;
       loadPrefs();
     }
 
@@ -230,24 +238,28 @@
         msg.textContent = 'Enter a @handle or 64-char Ed25519 pubkey to block.';
         return;
       }
-      const isHex64 = /^[0-9a-fA-F]{64}$/.test(raw);
-      const res = await fetch('/api/curation/block', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          pubkey: isHex64 ? raw : '',
-          handle: isHex64 ? '' : raw,
-          blocked: true,
-          purge_local: document.getElementById('chk-purge-local').checked
-        })
-      });
-      const data = await res.json();
-      if (data.success) {
-        document.getElementById('inp-block-target').value = '';
-        msg.textContent = `🚫 Blocked ${raw} locally (purged ${data.purged_records || 0} cached local records).`;
-        loadPrefs();
-      } else {
-        msg.textContent = data.error || 'Block failed';
+      try {
+        const isHex64 = /^[0-9a-fA-F]{64}$/.test(raw);
+        const res = await fetch('/api/curation/block', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pubkey: isHex64 ? raw : '',
+            handle: isHex64 ? '' : raw,
+            blocked: true,
+            purge_local: document.getElementById('chk-purge-local').checked
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          document.getElementById('inp-block-target').value = '';
+          msg.textContent = `🚫 Blocked ${raw} locally (purged ${data.purged_records || 0} cached local records).`;
+          loadPrefs();
+        } else {
+          msg.textContent = data.error || `Block failed (${res.status})`;
+        }
+      } catch (e) {
+        msg.textContent = 'Block failed: ' + (e.message || e);
       }
     };
 
@@ -260,7 +272,7 @@
       const muted_keywords = document.getElementById('inp-keywords').value
         .split(',').map(s => s.trim()).filter(Boolean);
       const tag_threshold = parseInt(document.getElementById('inp-threshold').value, 10) || 1;
-      await fetch('/api/curation/prefs', {
+      const res = await fetch('/api/curation/prefs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -270,12 +282,14 @@
           muted_keywords
         })
       });
-      document.getElementById('filter-msg').textContent = '✅ Local content filters saved!';
+      document.getElementById('filter-msg').textContent = res.ok
+        ? '✅ Local content filters saved!'
+        : `Failed to save filters (${res.status})`;
       loadPrefs();
     };
 
     document.getElementById('btn-save-sliders').onclick = async () => {
-      await fetch('/api/curation/prefs', {
+      const res = await fetch('/api/curation/prefs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -287,13 +301,17 @@
           }
         })
       });
-      document.getElementById('algo-msg').textContent = '✅ Algorithm sliders saved!';
+      document.getElementById('algo-msg').textContent = res.ok
+        ? '✅ Algorithm sliders saved!'
+        : `Failed to save sliders (${res.status})`;
       loadPrefs();
     };
 
     document.getElementById('btn-reset-weights').onclick = async () => {
-      await fetch('/api/curation/algo/reset', { method: 'POST' });
-      document.getElementById('algo-msg').textContent = '♻️ All learned weights & sliders reset to neutral defaults!';
+      const res = await fetch('/api/curation/algo/reset', { method: 'POST' });
+      document.getElementById('algo-msg').textContent = res.ok
+        ? '♻️ All learned weights & sliders reset to neutral defaults!'
+        : `Reset failed (${res.status})`;
       loadPrefs();
     };
 

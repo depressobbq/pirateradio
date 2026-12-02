@@ -167,7 +167,13 @@ pub async fn api_wiki_article_detail_handler(
         }
     }
 
-    let latest = revisions.first().cloned().unwrap_or(serde_json::Value::Null);
+    let Some(latest) = revisions.first().cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "Article not found or hidden by local block list" })),
+        )
+            .into_response();
+    };
     Json(serde_json::json!({
         "slug": slug,
         "article": latest,

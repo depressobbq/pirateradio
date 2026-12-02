@@ -20,6 +20,51 @@ use sha2::{Digest, Sha512};
 pub const E2EE_DM_PREFIX: &str = "e2ee:v1:";
 pub const AEAD_NONCE_LEN: usize = 24;
 pub const AEAD_TAG_LEN: usize = 32;
+pub const PRLP_ENC_VERSION_TAG: u8 = 0xE2;
+const PRLP_AEAD_AAD: &[u8] = b"pirate-radio-prlp-v2";
+
+/// Generates a cryptographically secure 192-bit random AEAD nonce from the OS CSPRNG.
+pub fn random_aead_nonce() -> [u8; AEAD_NONCE_LEN] {
+    let mut nonce = [0u8; AEAD_NONCE_LEN];
+    OsRng.fill_bytes(&mut nonce);
+    nonce
+}
+
+/// Derives a 256-bit AEAD key for secondary/radio/modem PRLP links (Meshtastic, KISS/RNode,
+/// Bluetooth RFCOMM, Hayes POTS, External Pipe, and Bell 202 Acoustic AFSK).
+/// Uses the global Pirate Radio swarm link key when `passphrase` is `None`/empty,
+/// or a private isolated channel key when a custom passphrase is supplied.
+pub fn derive_prlp_link_key(passphrase: Option<&str>) -> [u8; 32] {
+    match passphrase.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(secret) => blake3::derive_key("pirate-radio-v2 prlp-private-link-key", secret.as_bytes()),
+        None => blake3::derive_key(
+            "pirate-radio-v2 prlp-default-swarm-key",
+            b"pirate-radio-global-mesh-v2",
+        ),
+    }
+}
+
+/// Seals a compressed PRLP payload with authenticated encryption (BLAKE3-XOF + Keyed BLAKE3-MAC)
+/// using a fresh 192-bit `OsRng` nonce. Format: `[0xE2 | 24-byte nonce | ciphertext || 32-byte MAC]`.
+pub fn seal_prlp_payload(key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
+    let nonce = random_aead_nonce();
+    let ct_and_tag = aead_encrypt(key, &nonce, PRLP_AEAD_AAD, plaintext);
+    let mut out = Vec::with_capacity(1 + AEAD_NONCE_LEN + ct_and_tag.len());
+    out.push(PRLP_ENC_VERSION_TAG);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct_and_tag);
+    out
+}
+
+/// Verifies and decrypts a sealed PRLP payload. Strictly rejects unencrypted or tampered payloads.
+pub fn open_prlp_payload(key: &[u8; 32], wire: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    if wire.len() < 1 + AEAD_NONCE_LEN + AEAD_TAG_LEN || wire[0] != PRLP_ENC_VERSION_TAG {
+        return Err(CryptoError::InvalidCiphertext);
+    }
+    let mut nonce = [0u8; AEAD_NONCE_LEN];
+    nonce.copy_from_slice(&wire[1..1 + AEAD_NONCE_LEN]);
+    aead_decrypt(key, &nonce, PRLP_AEAD_AAD, &wire[1 + AEAD_NONCE_LEN..])
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CryptoError {

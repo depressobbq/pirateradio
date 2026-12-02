@@ -9,11 +9,10 @@ use axum::{
     Router,
 };
 use pirate_block::{
-    blake3, infer_mime_type, parse_hex_32, to_hex, Block, ChannelMessage, DirectMessage,
+    blake3, infer_mime_type, parse_hex_32, to_hex, ChannelMessage, DirectMessage,
     MessageAttachment, Space, SpaceChannel, SpaceModerationAction, SpacePinnedMessage, SpaceRole,
     SpaceWebhook,
 };
-use pirate_storage::BlockStore;
 use pirate_transport::TransportEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -68,6 +67,7 @@ pub fn router() -> Router<Arc<Mutex<NodeState>>> {
         .route("/api/spaces/discover", get(api_spaces_discover_handler))
         .route("/api/call/signal", post(api_call_signal_handler))
         .route("/api/call/poll", get(api_call_poll_handler))
+        .route("/api/voice/rooms", get(api_voice_rooms_handler))
 }
 
 #[allow(dead_code)]
@@ -303,6 +303,151 @@ pub async fn spaces_app_handler(State(state): State<Arc<Mutex<NodeState>>>) -> i
     Html(html)
 }
 
+fn build_enriched_space_members(
+    guard: &NodeState,
+    space: &Space,
+    roles: &[SpaceRole],
+) -> Vec<serde_json::Value> {
+    use std::collections::HashMap;
+
+    // Keyed by 64-char hex pubkey so each cryptographic identity appears once per space
+    let mut by_pk: HashMap<[u8; 32], (String, String)> = HashMap::new(); // pk -> (handle, role_id)
+
+    let default_admin_role = roles
+        .iter()
+        .find(|r| r.is_admin)
+        .or_else(|| roles.first())
+        .map(|r| r.id.clone())
+        .unwrap_or_else(|| "_default".to_string());
+
+    // 1. Explicit role assignments
+    for m in guard.vault.get_all_space_members(&space.id).unwrap_or_default() {
+        if m.member_pubkey.iter().any(|&b| b != 0)
+            && !m.member_handle.eq_ignore_ascii_case("anonymous_relay")
+        {
+            by_pk.insert(m.member_pubkey, (m.member_handle, m.role_id));
+        }
+    }
+
+    // 2. Space owner
+    if space.owner_pubkey.iter().any(|&b| b != 0)
+        && !space.owner_handle.trim().is_empty()
+        && !space.owner_handle.eq_ignore_ascii_case("anonymous_relay")
+    {
+        by_pk
+            .entry(space.owner_pubkey)
+            .or_insert_with(|| (space.owner_handle.clone(), default_admin_role.clone()));
+    }
+
+    // 3. Active authors who have posted in any channel of this space
+    for (pk, handle) in guard
+        .vault
+        .get_space_active_authors(&space.id)
+        .unwrap_or_default()
+    {
+        if !handle.eq_ignore_ascii_case("anonymous_relay") {
+            by_pk
+                .entry(pk)
+                .or_insert_with(|| (handle, "_default".to_string()));
+        }
+    }
+
+    // 4. For Swarm Commons (and public spaces), include all known synced swarm operators
+    if space.id == "commons" || space.is_public {
+        for prof in guard.vault.get_all_user_profiles().unwrap_or_default() {
+            if prof.pubkey.iter().any(|&b| b != 0)
+                && !prof.handle.trim().is_empty()
+                && !prof.handle.eq_ignore_ascii_case("anonymous_relay")
+            {
+                by_pk
+                    .entry(prof.pubkey)
+                    .or_insert_with(|| (prof.handle, "_default".to_string()));
+            }
+        }
+        for claim in guard.vault.get_all_pns_claims().unwrap_or_default() {
+            if claim.owner_pubkey.iter().any(|&b| b != 0)
+                && !claim.handle.trim().is_empty()
+                && !claim.handle.eq_ignore_ascii_case("anonymous_relay")
+            {
+                by_pk
+                    .entry(claim.owner_pubkey)
+                    .or_insert_with(|| (claim.handle, "_default".to_string()));
+            }
+        }
+    }
+
+    // 5. Always include the local signed-in operator
+    if guard.signed_in && !guard.anonymous_mode && !guard.handle.trim().is_empty() {
+        let my_pk = guard.identity.signing_key.verifying_key().to_bytes();
+        let my_role = if my_pk == space.owner_pubkey {
+            default_admin_role
+        } else {
+            "_default".to_string()
+        };
+        by_pk
+            .entry(my_pk)
+            .or_insert_with(|| (guard.handle.clone(), my_role));
+    }
+
+    let mut entries: Vec<([u8; 32], String, String)> = by_pk
+        .into_iter()
+        .filter(|(pk, (h, _))| !crate::apps::curation::is_author_blocked_in_vault(&guard.vault, pk, h))
+        .map(|(pk, (h, r))| (pk, h, r))
+        .collect();
+    entries.sort_by_key(|a| a.1.to_lowercase());
+
+    entries
+        .into_iter()
+        .map(|(pk, fallback_handle, role_id)| {
+            let profile = guard.vault.get_user_profile(&pk).ok().flatten();
+            let handle = profile
+                .as_ref()
+                .map(|p| p.handle.clone())
+                .filter(|h| !h.trim().is_empty())
+                .unwrap_or(fallback_handle);
+            let avatar = profile.as_ref().map(|p| p.avatar.clone()).unwrap_or_default();
+            let custom_status = profile
+                .as_ref()
+                .map(|p| p.custom_status.clone())
+                .unwrap_or_default();
+            let custom_font = profile
+                .as_ref()
+                .map(|p| p.custom_font.clone())
+                .unwrap_or_default();
+            let custom_font_cid = profile
+                .as_ref()
+                .map(|p| p.custom_font_cid.clone())
+                .unwrap_or_default();
+            let name_animation = profile
+                .as_ref()
+                .map(|p| p.name_animation.clone())
+                .unwrap_or_default();
+            let badge_style = profile
+                .as_ref()
+                .map(|p| p.badge_style.clone())
+                .unwrap_or_default();
+            let role = roles.iter().find(|r| r.id == role_id);
+            serde_json::json!({
+                "space_id": space.id,
+                "member_pubkey": to_hex(&pk),
+                "member_handle": handle,
+                "role_id": role_id,
+                "role_name": role.map(|r| r.name.as_str()).unwrap_or("📻 Operators"),
+                "role_color": role.map(|r| r.color.as_str()).unwrap_or("#2ecc71"),
+                "role_position": role.map(|r| r.position).unwrap_or(99),
+                "is_admin": role.map(|r| r.is_admin).unwrap_or(false),
+                "can_moderate": role.map(|r| r.can_moderate).unwrap_or(false),
+                "avatar": avatar,
+                "custom_status": custom_status,
+                "custom_font": custom_font,
+                "custom_font_cid": custom_font_cid,
+                "name_animation": name_animation,
+                "badge_style": badge_style,
+            })
+        })
+        .collect()
+}
+
 pub async fn api_spaces_handler(State(state): State<Arc<Mutex<NodeState>>>) -> impl IntoResponse {
     let guard = state.lock().unwrap();
     let spaces = guard.vault.get_all_spaces().unwrap_or_default();
@@ -310,35 +455,8 @@ pub async fn api_spaces_handler(State(state): State<Arc<Mutex<NodeState>>>) -> i
     for s in spaces {
         let channels = guard.vault.get_space_channels(&s.id).unwrap_or_default();
         let roles = guard.vault.get_space_roles(&s.id).unwrap_or_default();
-        let members = guard.vault.get_all_space_members(&s.id).unwrap_or_default();
         let webhooks = guard.vault.get_space_webhooks(&s.id).unwrap_or_default();
-        let members_enriched: Vec<serde_json::Value> = members
-            .into_iter()
-            .map(|m| {
-                let profile = guard.vault.get_user_profile(&m.member_pubkey).ok().flatten();
-                let avatar = profile.as_ref().map(|p| p.avatar.clone()).unwrap_or_default();
-                let custom_status = profile
-                    .as_ref()
-                    .map(|p| p.custom_status.clone())
-                    .unwrap_or_default();
-                let custom_font = profile.as_ref().map(|p| p.custom_font.clone()).unwrap_or_default();
-                let custom_font_cid = profile.as_ref().map(|p| p.custom_font_cid.clone()).unwrap_or_default();
-                let name_animation = profile.as_ref().map(|p| p.name_animation.clone()).unwrap_or_default();
-                let badge_style = profile.as_ref().map(|p| p.badge_style.clone()).unwrap_or_default();
-                serde_json::json!({
-                    "space_id": m.space_id,
-                    "member_pubkey": to_hex(&m.member_pubkey),
-                    "member_handle": m.member_handle,
-                    "role_id": m.role_id,
-                    "avatar": avatar,
-                    "custom_status": custom_status,
-                    "custom_font": custom_font,
-                    "custom_font_cid": custom_font_cid,
-                    "name_animation": name_animation,
-                    "badge_style": badge_style,
-                })
-            })
-            .collect();
+        let members_enriched = build_enriched_space_members(&guard, &s, &roles);
         payload.push(serde_json::json!({
             "id": s.id,
             "name": s.name,
@@ -459,21 +577,26 @@ pub async fn api_channel_create_handler(
     State(state): State<Arc<Mutex<NodeState>>>,
     Json(body): Json<CreateChannelRequest>,
 ) -> impl IntoResponse {
-    let guard = state.lock().unwrap();
-    let caller_pubkey = guard.identity.signing_key.verifying_key().to_bytes();
-    if !guard.vault.is_user_space_admin(&body.space_id, &caller_pubkey) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "Only space owner or admin can create channels" })),
-        )
-            .into_response();
-    }
-
-    let channel_id = format!("{}_{}", body.space_id, body.name);
+    let clean_slug: String = body
+        .name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let channel_id = format!(
+        "{}_{}",
+        body.space_id,
+        if clean_slug.trim_matches('-').is_empty() {
+            "channel".to_string()
+        } else {
+            clean_slug.trim_matches('-').to_string()
+        }
+    );
 
     let channel = SpaceChannel {
         id: channel_id,
-        space_id: body.space_id,
+        space_id: body.space_id.clone(),
         name: body.name,
         channel_type: body.channel_type,
         topic: body.topic,
@@ -482,7 +605,35 @@ pub async fn api_channel_create_handler(
         background: body.background.unwrap_or_default(),
     };
 
-    let _ = guard.vault.store_space_channel(&channel);
+    let announce_evt = {
+        let guard = state.lock().unwrap();
+        let caller_pubkey = guard.identity.signing_key.verifying_key().to_bytes();
+        if !guard.vault.is_user_space_admin(&body.space_id, &caller_pubkey) {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "Only space owner or admin can create channels" })),
+            )
+                .into_response();
+        }
+        let _ = guard.vault.store_space_channel(&channel);
+        guard
+            .vault
+            .get_all_spaces()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.id == body.space_id)
+            .map(|space| {
+                let channels = guard
+                    .vault
+                    .get_space_channels(&space.id)
+                    .unwrap_or_default();
+                TransportEvent::SpaceAnnounce { space, channels }
+            })
+    };
+
+    if let Some(evt) = announce_evt {
+        broadcast_event(&state, &evt).await;
+    }
 
     Json(serde_json::json!({
         "success": true,
@@ -495,43 +646,63 @@ pub async fn api_channel_update_handler(
     State(state): State<Arc<Mutex<NodeState>>>,
     Json(body): Json<UpdateChannelRequest>,
 ) -> impl IntoResponse {
-    let guard = state.lock().unwrap();
-    let caller_pubkey = guard.identity.signing_key.verifying_key().to_bytes();
-    if !guard.vault.is_user_space_admin(&body.space_id, &caller_pubkey) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "Only space owner or admin can update channels" })),
-        )
-            .into_response();
-    }
-
-    let mut channel = match guard.vault.get_space_channel(&body.channel_id) {
-        Ok(Some(ch)) if ch.space_id == body.space_id => ch,
-        _ => {
+    let (channel, announce_evt) = {
+        let guard = state.lock().unwrap();
+        let caller_pubkey = guard.identity.signing_key.verifying_key().to_bytes();
+        if !guard.vault.is_user_space_admin(&body.space_id, &caller_pubkey) {
             return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Channel not found in space" })),
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "Only space owner or admin can update channels" })),
             )
-                .into_response()
+                .into_response();
         }
+
+        let mut channel = match guard.vault.get_space_channel(&body.channel_id) {
+            Ok(Some(ch)) if ch.space_id == body.space_id => ch,
+            _ => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "Channel not found in space" })),
+                )
+                    .into_response()
+            }
+        };
+
+        if let Some(n) = body.name {
+            if !n.trim().is_empty() {
+                channel.name = n;
+            }
+        }
+        if let Some(t) = body.topic {
+            channel.topic = t;
+        }
+        if let Some(aq) = body.audio_quality {
+            channel.audio_quality = aq;
+        }
+        if let Some(bg) = body.background {
+            channel.background = bg;
+        }
+
+        let _ = guard.vault.store_space_channel(&channel);
+        let announce_evt = guard
+            .vault
+            .get_all_spaces()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|s| s.id == body.space_id)
+            .map(|space| {
+                let channels = guard
+                    .vault
+                    .get_space_channels(&space.id)
+                    .unwrap_or_default();
+                TransportEvent::SpaceAnnounce { space, channels }
+            });
+        (channel, announce_evt)
     };
 
-    if let Some(n) = body.name {
-        if !n.trim().is_empty() {
-            channel.name = n;
-        }
+    if let Some(evt) = announce_evt {
+        broadcast_event(&state, &evt).await;
     }
-    if let Some(t) = body.topic {
-        channel.topic = t;
-    }
-    if let Some(aq) = body.audio_quality {
-        channel.audio_quality = aq;
-    }
-    if let Some(bg) = body.background {
-        channel.background = bg;
-    }
-
-    let _ = guard.vault.store_space_channel(&channel);
 
     Json(serde_json::json!({
         "success": true,
@@ -615,7 +786,21 @@ pub async fn api_dm_peers_handler(
 ) -> impl IntoResponse {
     let guard = state.lock().unwrap();
     let my_pubkey = guard.node_id.clone();
-    let peers = guard.vault.get_recent_dm_peers(&my_pubkey).unwrap_or_default();
+    let prefs = crate::apps::curation::load_prefs(&guard.vault);
+    let peers: Vec<_> = guard
+        .vault
+        .get_recent_dm_peers(&my_pubkey)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| !crate::apps::curation::is_user_blocked(&prefs, &p.peer_pubkey, &p.peer_handle))
+        .map(|mut p| {
+            let (subj, body) = crate::apps::inbox::decode_mail_payload(&p.last_message);
+            if let Some(s) = subj {
+                p.last_message = format!("[{}] {}", s, body);
+            }
+            p
+        })
+        .collect();
     Json(serde_json::json!({
         "success": true,
         "peers": peers,
@@ -635,7 +820,14 @@ pub async fn api_dm_history_handler(
         .get_direct_messages_between(&my_pubkey, &query.peer, limit)
         .unwrap_or_default()
         .into_iter()
-        .filter(|m| !crate::apps::curation::is_user_blocked(&prefs, &m.from_pubkey, ""))
+        .filter(|m| !crate::apps::curation::is_user_blocked(&prefs, &m.from_pubkey, &m.from_handle))
+        .map(|mut m| {
+            let (subj, body) = crate::apps::inbox::decode_mail_payload(&m.content);
+            if let Some(s) = subj {
+                m.content = format!("📧 [{}]\n{}", s, body);
+            }
+            m
+        })
         .collect();
     let _ = guard.vault.mark_direct_messages_as_read(&my_pubkey, &query.peer);
 
@@ -655,71 +847,107 @@ pub async fn api_dm_send_handler(
         .unwrap_or_default()
         .as_millis() as u64;
 
-    let (dm, envelopes, state_clone) = {
+    let prepared = {
         let guard = state.lock().unwrap();
-        let id = format!("dm_{}_{}", guard.node_id, now);
-        let dm = DirectMessage {
-            id: id.clone(),
-            from_pubkey: guard.node_id.clone(),
-            to_pubkey: body.to_pubkey.clone(),
-            from_handle: guard.handle.clone(),
-            to_handle: body.to_handle.clone(),
-            content: body.content.clone(),
-            attachment: body.attachment.clone(),
-            timestamp: now,
-            is_read: true,
+        // Resolve recipient pubkey cleanly if the UI passed only a handle (e.g. from + button or menu)
+        let mut resolved_pubkey = body.to_pubkey.trim().to_lowercase();
+        let (parsed_handle, parsed_pk) = crate::apps::inbox::parse_pirate_address(&body.to_handle);
+        if resolved_pubkey.len() != 64 {
+            if let Some(pk) = parsed_pk {
+                resolved_pubkey = pk;
+            }
+        }
+        let clean_handle = if !parsed_handle.is_empty() {
+            parsed_handle
+        } else {
+            body.to_handle.trim().trim_start_matches('@').to_string()
         };
+        if resolved_pubkey.len() != 64 && !clean_handle.is_empty() {
+            if let Ok(Some(prof)) = guard.vault.get_user_profile_by_handle(&clean_handle) {
+                resolved_pubkey = pirate_block::to_hex(&prof.pubkey);
+            } else if let Ok(Some(claim)) = guard.vault.resolve_pns_claim(&clean_handle) {
+                resolved_pubkey = pirate_block::to_hex(&claim.owner_pubkey);
+            } else if let Some((pk, _)) = guard.vault.find_author_pubkey_by_handle(&clean_handle) {
+                resolved_pubkey = pirate_block::to_hex(&pk);
+            }
+        }
 
-        let _ = guard.vault.store_direct_message(&dm);
-        let _ = guard.vault.store_friend(&body.to_pubkey, &body.to_handle, "friend");
-
-        // Multi-device fan-out: deliver to the recipient's target pubkey, canonical root, and all active linked devices
         let now_secs = now / 1000;
         let canonical_target_root =
-            crate::devices::canonical_root_pubkey(&guard.vault, &body.to_pubkey, now_secs);
-        let mut target_pubkeys = vec![body.to_pubkey.clone()];
+            crate::devices::canonical_root_pubkey(&guard.vault, &resolved_pubkey, now_secs);
+        let mut target_pubkeys = vec![resolved_pubkey.clone()];
         if !target_pubkeys.iter().any(|p| p == &canonical_target_root) {
             target_pubkeys.push(canonical_target_root.clone());
         }
-        for dev_pk in
-            crate::devices::list_active_device_pubkeys_for_root(&guard.vault, &canonical_target_root, now_secs)
-        {
+        for dev_pk in crate::devices::list_active_device_pubkeys_for_root(
+            &guard.vault,
+            &canonical_target_root,
+            now_secs,
+        ) {
             if !target_pubkeys.iter().any(|p| p == &dev_pk) {
                 target_pubkeys.push(dev_pk);
             }
         }
 
-        let envelopes: Vec<pirate_block::DirectMessageEnvelope> = target_pubkeys
-            .into_iter()
-            .enumerate()
-            .map(|(idx, to_pk)| {
-                let env_id = if idx == 0 {
-                    id.clone()
-                } else {
-                    format!("{}_dev{}", id, idx)
-                };
-                let encrypted_content = pirate_block::encrypt_dm_content(
-                    &guard.identity.signing_key,
-                    &to_pk,
-                    &body.content,
-                )
-                .unwrap_or_else(|_| body.content.clone());
-                pirate_block::DirectMessageEnvelope::new(
-                    env_id,
-                    guard.node_id.clone(),
-                    to_pk,
-                    guard.handle.clone(),
-                    body.to_handle.clone(),
-                    encrypted_content,
-                    body.attachment.clone(),
-                    now_secs,
-                    7 * 86400, // 7 days TTL
-                    &guard.identity.signing_key,
-                )
-            })
-            .collect();
+        let id = format!("dm_{}_{}", guard.node_id, now);
+        // Mandatory E2EE: NEVER silently downgrade failed encryption to raw plaintext!
+        let mut envelopes = Vec::new();
+        for (idx, to_pk) in target_pubkeys.into_iter().enumerate() {
+            let Ok(encrypted_content) = pirate_block::encrypt_dm_content(
+                &guard.identity.signing_key,
+                &to_pk,
+                &body.content,
+            ) else {
+                continue;
+            };
+            let env_id = if idx == 0 {
+                id.clone()
+            } else {
+                format!("{}_dev{}", id, idx)
+            };
+            envelopes.push(pirate_block::DirectMessageEnvelope::new(
+                env_id,
+                guard.node_id.clone(),
+                to_pk,
+                guard.handle.clone(),
+                clean_handle.clone(),
+                encrypted_content,
+                body.attachment.clone(),
+                now_secs,
+                7 * 86400, // 7 days TTL (seconds)
+                &guard.identity.signing_key,
+            ));
+        }
 
-        (dm, envelopes, Arc::clone(&state))
+        if envelopes.is_empty() {
+            Err("Cannot send encrypted DM: recipient has no valid Ed25519 public key cached yet.".to_string())
+        } else {
+            let dm = DirectMessage {
+                id,
+                from_pubkey: guard.node_id.clone(),
+                to_pubkey: resolved_pubkey.clone(),
+                from_handle: guard.handle.clone(),
+                to_handle: clean_handle.clone(),
+                content: body.content.clone(),
+                attachment: body.attachment.clone(),
+                timestamp: now,
+                is_read: true,
+            };
+            let _ = guard.vault.store_direct_message(&dm);
+            let _ = guard.vault.store_friend(&resolved_pubkey, &clean_handle, "friend");
+            Ok((dm, envelopes, Arc::clone(&state)))
+        }
+    };
+
+    let (dm, envelopes, state_clone) = match prepared {
+        Ok(res) => res,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "success": false, "error": msg })),
+            )
+                .into_response();
+        }
     };
 
     for envelope in envelopes {
@@ -730,6 +958,7 @@ pub async fn api_dm_send_handler(
         "success": true,
         "message": dm,
     }))
+    .into_response()
 }
 
 pub async fn api_space_update_handler(
@@ -838,9 +1067,14 @@ pub async fn api_space_members_handler(
     Query(query): Query<SpaceQuery>,
 ) -> impl IntoResponse {
     let guard = state.lock().unwrap();
-    let members = guard.vault.get_all_space_members(&query.space_id).unwrap_or_default();
     let roles = guard.vault.get_space_roles(&query.space_id).unwrap_or_default();
-
+    if let Ok(Some(space)) = guard.vault.get_space(&query.space_id) {
+        return Json(build_enriched_space_members(&guard, &space, &roles));
+    }
+    let members = guard
+        .vault
+        .get_all_space_members(&query.space_id)
+        .unwrap_or_default();
     let mut enriched = Vec::new();
     for m in members {
         let role = roles.iter().find(|r| r.id == m.role_id);
@@ -849,7 +1083,7 @@ pub async fn api_space_members_handler(
             "member_pubkey": to_hex(&m.member_pubkey),
             "member_handle": m.member_handle,
             "role_id": m.role_id,
-            "role_name": role.map(|r| r.name.as_str()).unwrap_or("Member"),
+            "role_name": role.map(|r| r.name.as_str()).unwrap_or("📻 Operators"),
             "role_color": role.map(|r| r.color.as_str()).unwrap_or("#2ecc71"),
             "role_position": role.map(|r| r.position).unwrap_or(99),
             "is_admin": role.map(|r| r.is_admin).unwrap_or(false),
@@ -1769,14 +2003,31 @@ pub async fn board_post_handler(
     }
 
     let attachment = if let Some((name, mime, data)) = uploaded_file {
-        if let Ok(block) = Block::new(data) {
-            let size = block.data.len() as u64;
-            {
-                let mut guard = state.lock().unwrap();
-                let _ = guard.vault.store_block(&block, true);
+        let size = data.len() as u64;
+        let stored = {
+            let mut guard = state.lock().unwrap();
+            crate::net::store_chunked_asset_for_node(&mut guard, data, &mime, true)
+        };
+        if let Ok((block, _chunk_count)) = stored {
+            let cid = block.cid;
+            // Push small chat images/attachments (<= 2 MiB) or tiny manifest to relays;
+            // larger files stay chunked and fetch in parallel on demand.
+            if block.data.len() <= crate::net::MAX_PUSH_BLOCK_BYTES {
+                let cid_hex = to_hex(&cid);
+                let s_push = Arc::clone(&state);
+                tokio::spawn(async move {
+                    broadcast_event(
+                        &s_push,
+                        &TransportEvent::BlockResponse {
+                            request_id: format!("push:{}", cid_hex),
+                            block,
+                        },
+                    )
+                    .await;
+                });
             }
             Some(MessageAttachment {
-                cid: block.cid,
+                cid,
                 name,
                 size,
                 mime_type: mime,
@@ -2485,7 +2736,7 @@ pub async fn api_call_signal_handler(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_millis() as u64;
 
     let sig_msg = WebRtcSignalMessage {
         call_id: payload.call_id.clone(),
@@ -2512,6 +2763,16 @@ pub async fn api_call_signal_handler(
     broadcast_event(&state_clone, &announce).await;
 
     StatusCode::OK
+}
+
+pub async fn api_voice_rooms_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+) -> impl IntoResponse {
+    let rooms = {
+        let mut guard = state.lock().unwrap();
+        guard.active_voice_rooms()
+    };
+    Json(serde_json::json!({ "rooms": rooms }))
 }
 
 pub async fn api_call_poll_handler(
@@ -2926,7 +3187,9 @@ mod tests {
             "alice".to_string(),
         )));
 
-        let bob_pk = "b0b0000000000000000000000000000000000000000000000000000000000000";
+        let bob_identity = pirate_identity::SecureIdentity::generate().unwrap();
+        let bob_pk_string = to_hex(&bob_identity.signing_key.verifying_key().to_bytes());
+        let bob_pk = bob_pk_string.as_str();
 
         // Add Bob as friend
         let add_req = AddFriendRequest {
@@ -3251,5 +3514,107 @@ mod tests {
         assert_eq!(msgs[0]["from_handle"], "alice");
     }
 
+    #[tokio::test]
+    async fn test_voice_reconnect_channel_switch_and_live_room_roster() {
+        let vault = pirate_storage::SqliteVault::new(pirate_storage::VaultConfig {
+            max_capacity_bytes: 1024 * 1024,
+            db_path: ":memory:".to_string(),
+        })
+        .unwrap();
+        let identity = pirate_identity::SecureIdentity::generate().unwrap();
+        let node_id = to_hex(&identity.signing_key.verifying_key().to_bytes());
+        let mut state = NodeState::new(vault, node_id, identity, "tester".to_string());
 
+        let base_ms: u64 = 1_750_000_000_000;
+        let payload = r#"{"handle":"alice","video":true,"audio":true,"speaking":true}"#.to_string();
+
+        // 1. Initial join accepted and appears in room A
+        assert!(state.push_signal(WebRtcSignalMessage {
+            call_id: "call_commons_voice1".to_string(),
+            from_handle: "alice".to_string(),
+            to_handle: "*".to_string(),
+            signal_type: "presence".to_string(),
+            payload: payload.clone(),
+            timestamp: base_ms,
+        }));
+        let rooms = state.active_voice_rooms();
+        assert_eq!(rooms["call_commons_voice1"].len(), 1);
+        assert_eq!(rooms["call_commons_voice1"][0].handle, "alice");
+        assert!(rooms["call_commons_voice1"][0].video);
+
+        // 2. Identical gossip loop within 1500ms is deduplicated
+        assert!(!state.push_signal(WebRtcSignalMessage {
+            call_id: "call_commons_voice1".to_string(),
+            from_handle: "alice".to_string(),
+            to_handle: "*".to_string(),
+            signal_type: "presence".to_string(),
+            payload: payload.clone(),
+            timestamp: base_ms + 300,
+        }));
+
+        // 3. Subsequent heartbeat (2500ms later) with identical payload MUST be accepted!
+        assert!(state.push_signal(WebRtcSignalMessage {
+            call_id: "call_commons_voice1".to_string(),
+            from_handle: "alice".to_string(),
+            to_handle: "*".to_string(),
+            signal_type: "presence".to_string(),
+            payload: payload.clone(),
+            timestamp: base_ms + 2500,
+        }));
+
+        // 4. Switching to voice2 immediately removes Alice from voice1 and places her in voice2
+        assert!(state.push_signal(WebRtcSignalMessage {
+            call_id: "call_commons_voice2".to_string(),
+            from_handle: "alice".to_string(),
+            to_handle: "*".to_string(),
+            signal_type: "presence".to_string(),
+            payload: payload.clone(),
+            timestamp: base_ms + 5000,
+        }));
+        let rooms = state.active_voice_rooms();
+        assert!(!rooms.contains_key("call_commons_voice1"));
+        assert_eq!(rooms["call_commons_voice2"].len(), 1);
+
+        // 5. Leaving with `bye` removes Alice cleanly; rejoining & leaving again MUST also work!
+        let bye_payload = r#"{"handle":"alice"}"#.to_string();
+        assert!(state.push_signal(WebRtcSignalMessage {
+            call_id: "call_commons_voice2".to_string(),
+            from_handle: "alice".to_string(),
+            to_handle: "*".to_string(),
+            signal_type: "bye".to_string(),
+            payload: bye_payload.clone(),
+            timestamp: base_ms + 6000,
+        }));
+        assert!(state.active_voice_rooms().is_empty());
+
+        // Reconnect and second bye >2s later must NOT be dropped by dedup!
+        assert!(state.push_signal(WebRtcSignalMessage {
+            call_id: "call_commons_voice2".to_string(),
+            from_handle: "alice".to_string(),
+            to_handle: "*".to_string(),
+            signal_type: "presence".to_string(),
+            payload: payload.clone(),
+            timestamp: base_ms + 8500,
+        }));
+        assert_eq!(state.active_voice_rooms()["call_commons_voice2"].len(), 1);
+        assert!(state.push_signal(WebRtcSignalMessage {
+            call_id: "call_commons_voice2".to_string(),
+            from_handle: "alice".to_string(),
+            to_handle: "*".to_string(),
+            signal_type: "bye".to_string(),
+            payload: bye_payload,
+            timestamp: base_ms + 11000,
+        }));
+        assert!(state.active_voice_rooms().is_empty());
+
+        // 6. Strict `since` polling must NOT re-deliver the signal at `since` itself,
+        // and skewed peer timestamps are normalized onto local monotonic receive time.
+        let all_v2 = state.poll_signals("call_commons_voice2", "bob", 0);
+        assert_eq!(all_v2.len(), 4);
+        assert!(all_v2[0].timestamp > base_ms + 11000);
+        let since_reconnect = all_v2[2].timestamp;
+        let after = state.poll_signals("call_commons_voice2", "bob", since_reconnect);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].signal_type, "bye");
+    }
 }

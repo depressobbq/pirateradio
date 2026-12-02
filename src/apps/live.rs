@@ -139,13 +139,18 @@ pub async fn api_live_streams_handler(
     let mut filtered_count: usize = 0;
     let mut latest_by_key: HashMap<String, (bool, f64, u64, serde_json::Value)> = HashMap::new();
     for rec in recs {
+        let pubkey_hex = to_hex(&rec.author_pubkey);
+        // Anti-hijack: stream_key MUST match the broadcaster's own pubkey prefix so remote peers
+        // cannot forge an "offline" or spoofed record to kill someone else's live stream!
+        if rec.record_key.len() < 8 || !pubkey_hex.starts_with(&rec.record_key) {
+            continue;
+        }
         if latest_by_key.contains_key(&rec.record_key) {
             continue;
         }
         let Ok(sp) = serde_json::from_str::<StreamAnnouncementPayload>(&rec.payload_json) else {
             continue;
         };
-        let pubkey_hex = to_hex(&rec.author_pubkey);
         let is_sub = my_subs.contains_key(&pubkey_hex);
         if only_subscribed && !is_sub {
             continue;
@@ -399,10 +404,11 @@ pub async fn api_live_stop_handler(
 ) -> impl IntoResponse {
     let rec = {
         let mut guard = state.lock().unwrap();
+        let own_key = guard.node_id[..16.min(guard.node_id.len())].to_string();
         let stream_key = body
             .stream_key
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| guard.node_id[..16.min(guard.node_id.len())].to_string());
+            .filter(|s| !s.trim().is_empty() && guard.node_id.starts_with(s.trim()))
+            .unwrap_or(own_key);
         let payload = StreamAnnouncementPayload {
             title: "Stream Ended".to_string(),
             category: "Offline".to_string(),
@@ -616,5 +622,68 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
         assert!(host_got_join, "Host node must receive viewer_join WebRTC signal from viewer node");
+    }
+
+    #[tokio::test]
+    async fn test_live_stream_hijack_and_spoofed_stop_rejected() {
+        let vault = SqliteVault::new(VaultConfig {
+            max_capacity_bytes: 2 * 1024 * 1024,
+            db_path: ":memory:".to_string(),
+        })
+        .unwrap();
+        let alice_id = SecureIdentity::generate().unwrap();
+        let alice_node_id = to_hex(&alice_id.signing_key.verifying_key().to_bytes());
+        let state = Arc::new(Mutex::new(NodeState::new(
+            vault,
+            alice_node_id.clone(),
+            alice_id,
+            "real_broadcaster".to_string(),
+        )));
+
+        // 1. Alice starts her legitimate stream
+        let start = api_live_start_handler(
+            State(Arc::clone(&state)),
+            Json(StartStreamRequest {
+                title: "Authentic Pirate Broadcast".to_string(),
+                category: "Music".to_string(),
+            }),
+        )
+        .await;
+        assert_eq!(start.status(), StatusCode::OK);
+
+        // 2. Attacker Mallory crafts a signed AppRecord targeting Alice's stream_key to kill/hijack it
+        let mallory_id = SecureIdentity::generate().unwrap();
+        let stream_key = alice_node_id[..16.min(alice_node_id.len())].to_string();
+        let spoofed_payload = serde_json::json!({
+            "title": "HIJACKED STREAM",
+            "category": "Spam",
+            "broadcaster_handle": "mallory",
+            "status": "offline",
+            "is_live": false,
+            "started_at": 9_999_999_999u64,
+        });
+        let spoofed = AppRecord::new(
+            "live",
+            "stream",
+            &stream_key,
+            "mallory",
+            serde_json::to_string(&spoofed_payload).unwrap(),
+            &mallory_id.signing_key,
+        );
+        {
+            let g = state.lock().unwrap();
+            g.vault.store_app_record(&spoofed).unwrap();
+        }
+
+        // 3. Listing streams MUST ignore Mallory's spoofed record and keep Alice's stream live!
+        let list = api_live_streams_handler(State(state), Query(StreamsQuery::default()))
+            .await
+            .into_response();
+        let b = axum::body::to_bytes(list.into_body(), usize::MAX).await.unwrap();
+        let val: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        let streams = val["streams"].as_array().unwrap();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0]["is_live"], true);
+        assert_eq!(streams[0]["title"], "Authentic Pirate Broadcast");
     }
 }

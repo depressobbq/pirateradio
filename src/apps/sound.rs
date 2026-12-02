@@ -266,33 +266,33 @@ pub async fn api_sound_upload_handler(
         infer_mime_type(&filename).to_string()
     };
 
-    let (track_rec, audio_cid) = {
+    let (track_rec, audio_cid, cover_block_opt) = {
         let mut guard = state.lock().unwrap();
-        let a_block = match Block::new(bytes) {
-            Ok(b) => b,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": e.to_string() })),
-                )
-                    .into_response()
-            }
-        };
+        let a_size = bytes.len();
+        let (a_block, _chunks) =
+            match crate::net::store_chunked_asset_for_node(&mut guard, bytes, &mime_type, true)
+            {
+                Ok(res) => res,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response()
+                }
+            };
         let a_cid = to_hex(&a_block.cid);
-        let a_size = a_block.data.len();
-        let _ = guard.vault.store_block(&a_block, true);
 
-        let cover_cid = cover_bytes.and_then(|cb| {
+        let cover_block = cover_bytes.and_then(|cb| {
             if detect_mime(&cb).starts_with("image/") {
-                Block::new(cb).ok().map(|b| {
-                    let c = to_hex(&b.cid);
-                    let _ = guard.vault.store_block(&b, true);
-                    c
+                Block::new(cb).ok().inspect(|b| {
+                    let _ = guard.vault.store_block(b, true);
                 })
             } else {
                 None
             }
         });
+        let cover_cid = cover_block.as_ref().map(|b| to_hex(&b.cid));
 
         let handle = guard.handle.clone();
         let payload = TrackPayload {
@@ -315,8 +315,27 @@ pub async fn api_sound_upload_handler(
         );
         let _ = guard.vault.store_app_record(&rec);
         guard.tick_clock();
-        (rec, a_cid)
+        (rec, a_cid, cover_block)
     };
+
+    // Push only small album cover art (<= 2 MiB) so listings look crisp immediately;
+    // the full audio track stays 100% on-demand when a peer hits Play via `/blob/:cid`.
+    if let Some(cb) = cover_block_opt {
+        if cb.data.len() <= crate::net::MAX_PUSH_BLOCK_BYTES {
+            let cid_hex = to_hex(&cb.cid);
+            let s_push = Arc::clone(&state);
+            tokio::spawn(async move {
+                broadcast_event(
+                    &s_push,
+                    &TransportEvent::BlockResponse {
+                        request_id: format!("push:{}", cid_hex),
+                        block: cb,
+                    },
+                )
+                .await;
+            });
+        }
+    }
 
     broadcast_event(&state, &TransportEvent::AppRecordAnnounce { record: track_rec.clone() }).await;
 

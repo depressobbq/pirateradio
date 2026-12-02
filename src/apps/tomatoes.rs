@@ -171,11 +171,11 @@ pub async fn api_tomatoes_titles_handler(
     let mut seen_slugs = HashSet::new();
     let mut titles = Vec::new();
     for rec in title_recs {
-        if !seen_slugs.insert(rec.record_key.clone()) {
-            continue;
-        }
         let t_pk = to_hex(&rec.author_pubkey);
         if crate::apps::curation::is_user_blocked(&prefs, &t_pk, &rec.author_handle) {
+            continue;
+        }
+        if !seen_slugs.insert(rec.record_key.clone()) {
             continue;
         }
         let Ok(tp) = serde_json::from_str::<TitlePayload>(&rec.payload_json) else {

@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unified Inbox • Pirate Radio Mail</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    .inbox-wrap {
+      max-width: 1380px;
+      margin: 18px auto;
+      padding: 0 16px 28px;
+      display: grid;
+      grid-template-columns: 240px 380px 1fr;
+      gap: 14px;
+      min-height: calc(100vh - 90px);
+    }
+    @media (max-width: 1050px) {
+      .inbox-wrap { grid-template-columns: 200px 1fr; }
+      .inbox-detail { grid-column: 1 / -1; min-height: 360px; }
+    }
+    @media (max-width: 720px) {
+      .inbox-wrap { grid-template-columns: 1fr; }
+    }
+    .inbox-sidebar, .inbox-list, .inbox-detail {
+      background: var(--pr-surface);
+      border: 1px solid var(--pr-border);
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .inbox-sidebar { padding: 14px; gap: 10px; }
+    .addr-box {
+      padding: 11px 12px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--pr-accent) 12%, var(--pr-surface-2));
+      border: 1px solid color-mix(in srgb, var(--pr-accent) 32%, transparent);
+    }
+    .addr-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--pr-muted); font-weight: 800; }
+    .addr-val { font-size: 13px; font-weight: 800; color: var(--pr-text-strong); word-break: break-all; margin-top: 4px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 9px 14px; border-radius: 9px; border: 1px solid transparent;
+      background: var(--pr-accent); color: #fff; font-weight: 700; font-size: 13px;
+      cursor: pointer; text-decoration: none;
+    }
+    .btn:hover { filter: brightness(1.08); }
+    .btn.secondary { background: var(--pr-surface-2); color: var(--pr-text-strong); border-color: var(--pr-border); }
+    .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+    .folder-btn {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid transparent;
+      background: transparent; color: var(--pr-muted); font-size: 13px; font-weight: 600;
+      cursor: pointer; text-align: left;
+    }
+    .folder-btn:hover { background: var(--pr-surface-2); color: var(--pr-text-strong); }
+    .folder-btn.active {
+      background: color-mix(in srgb, var(--pr-accent) 18%, transparent);
+      border-color: color-mix(in srgb, var(--pr-accent) 42%, transparent);
+      color: var(--pr-text-strong);
+    }
+    .cnt-pill {
+      font-size: 11px; font-weight: 800; padding: 1px 7px; border-radius: 999px;
+      background: var(--pr-surface-2); color: var(--pr-text-strong);
+    }
+    .cnt-pill.hot { background: var(--pr-danger); color: #fff; }
+
+    .list-head {
+      padding: 12px; border-bottom: 1px solid var(--pr-border);
+      display: flex; gap: 8px; align-items: center;
+    }
+    .list-head input {
+      flex: 1; background: var(--pr-input-bg); color: var(--pr-text-strong);
+      border: 1px solid var(--pr-border); border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 13px;
+    }
+    .list-scroll { flex: 1; overflow-y: auto; max-height: calc(100vh - 160px); }
+    .msg-row {
+      padding: 12px 14px; border-bottom: 1px solid var(--pr-border);
+      cursor: pointer; transition: background 0.12s ease; display: flex; flex-direction: column; gap: 4px;
+    }
+    .msg-row:hover { background: color-mix(in srgb, var(--pr-accent) 8%, transparent); }
+    .msg-row.selected { background: color-mix(in srgb, var(--pr-accent) 16%, transparent); border-left: 3px solid var(--pr-accent); }
+    .msg-row.unread .msg-subj { color: var(--pr-text-strong); font-weight: 800; }
+    .msg-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+    .msg-src { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; color: var(--pr-text-strong); }
+    .msg-time { color: var(--pr-muted); font-size: 11px; white-space: nowrap; }
+    .msg-subj { font-size: 13.5px; color: var(--pr-text); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .msg-snip { font-size: 12px; color: var(--pr-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .unread-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pr-accent); display: inline-block; flex-shrink: 0; }
+
+    .inbox-detail { padding: 20px; gap: 14px; }
+    .detail-empty { margin: auto; text-align: center; color: var(--pr-muted); max-width: 340px; }
+    .detail-head { border-bottom: 1px solid var(--pr-border); padding-bottom: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .detail-subj { font-size: 1.25rem; font-weight: 800; color: var(--pr-text-strong); margin: 0; }
+    .detail-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 12.5px; color: var(--pr-muted); }
+    .detail-body {
+      flex: 1; white-space: pre-wrap; word-break: break-word; line-height: 1.65;
+      font-size: 14px; color: var(--pr-text); padding: 6px 0;
+    }
+    .att-chip {
+      display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px;
+      border-radius: 8px; background: var(--pr-surface-2); border: 1px solid var(--pr-border);
+      color: var(--pr-text-strong); text-decoration: none; font-size: 12.5px; font-weight: 600;
+    }
+    .badge-chip {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+      border-radius: 999px; font-size: 11px; font-weight: 700;
+      background: var(--pr-surface-2); color: var(--pr-muted); border: 1px solid var(--pr-border);
+    }
+
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.74); backdrop-filter: blur(5px);
+      display: flex; align-items: center; justify-content: center; z-index: 50;
+    }
+    .hidden { display: none !important; }
+    .modal {
+      width: min(580px, 94vw); background: var(--pr-surface); border: 1px solid var(--pr-border-strong);
+      border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 11px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+    }
+    .modal input, .modal textarea {
+      width: 100%; background: var(--pr-input-bg); color: var(--pr-text-strong);
+      border: 1px solid var(--pr-border); border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 13.5px;
+    }
+    .status-note { font-size: 12px; color: var(--pr-muted); min-height: 16px; }
+  </style>
+</head>
+<body data-pr-app="inbox">
+  <div class="inbox-wrap">
+    <!-- Left Sidebar -->
+    <aside class="inbox-sidebar">
+      <div class="addr-box">
+        <div class="addr-label">Your Sovereign Mail Address</div>
+        <div class="addr-val" id="my-addr">__PIRATE_ADDRESS__</div>
+        <div style="margin-top:8px;display:flex;gap:6px;">
+          <button type="button" class="btn secondary sm" id="btn-copy-addr" style="flex:1;">📋 Copy Address</button>
+        </div>
+      </div>
+
+      <button type="button" class="btn" id="btn-compose">✍️ Compose Mail</button>
+
+      <div id="folder-list" style="display:flex;flex-direction:column;gap:4px;margin-top:4px;">
+        <button type="button" class="folder-btn active" data-filter="all">
+          <span>📥 All Inbox</span><span class="cnt-pill" id="cnt-all">0</span>
+        </button>
+        <button type="button" class="folder-btn" data-filter="mail">
+          <span>📧 Mail &amp; DMs</span><span class="cnt-pill" id="cnt-mail">0</span>
+        </button>
+        <button type="button" class="folder-btn" data-filter="mentions">
+          <span>@ Mentions</span><span class="cnt-pill" id="cnt-mentions">0</span>
+        </button>
+        <button type="button" class="folder-btn" data-filter="apps">
+          <span>🔔 Apps &amp; Replies</span><span class="cnt-pill" id="cnt-apps">0</span>
+        </button>
+        <button type="button" class="folder-btn" data-filter="unread">
+          <span>✨ Unread Only</span>
+        </button>
+        <button type="button" class="folder-btn" data-filter="sent">
+          <span>📤 Sent Mail</span>
+        </button>
+      </div>
+
+      <div style="margin-top:auto;padding-top:10px;border-top:1px solid var(--pr-border);display:flex;flex-direction:column;gap:6px;">
+        <button type="button" class="btn secondary sm" id="btn-mark-all">✓ Mark All Read</button>
+        <div style="font-size:11px;color:var(--pr-muted);line-height:1.4;">
+          🔒 Mail to <strong>handle@pirate.radio</strong> is end-to-end encrypted (Ed25519-ECDH + BLAKE3-AEAD) and queued via public relays if the recipient is offline.
+        </div>
+      </div>
+    </aside>
+
+    <!-- Middle Message List -->
+    <section class="inbox-list">
+      <div class="list-head">
+        <input id="inbox-search" placeholder="Search mail, @mentions, apps..." />
+        <button type="button" class="btn secondary sm" id="btn-refresh" title="Refresh">↻</button>
+      </div>
+      <div class="list-scroll" id="inbox-rows">
+        <div style="padding:24px;text-align:center;color:var(--pr-muted);">Loading your unified inbox...</div>
+      </div>
+    </section>
+
+    <!-- Right Reader Pane -->
+    <article class="inbox-detail" id="inbox-detail">
+      <div class="detail-empty">
+        <div style="font-size:2.4rem;margin-bottom:8px;">📬</div>
+        <strong style="color:var(--pr-text-strong);">One Unified Sovereign Inbox</strong>
+        <p style="font-size:13px;margin-top:6px;">
+          Read E2EE mail sent to <strong>__PIRATE_ADDRESS__</strong>, Swarm Spaces DMs &amp; mentions, Tortuga tags, PirateTube &amp; SoundWave comments, Cove replies, and PirateForge issues in one place.
+        </p>
+      </div>
+    </article>
+  </div>
+
+  <!-- Compose Modal -->
+  <div class="modal-bg hidden" id="compose-modal">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h3 style="margin:0;color:var(--pr-text-strong);">📧 Compose Sovereign Mail</h3>
+        <button type="button" class="btn secondary sm" id="btn-close-compose">✕</button>
+      </div>
+      <input id="c-to" list="known-contacts" placeholder="To: depressobbq@pirate.radio (or @handle / 64-hex pubkey)" />
+      <datalist id="known-contacts"></datalist>
+      <input id="c-subject" placeholder="Subject (optional — leave blank for plain DM)" />
+      <textarea id="c-body" rows="7" placeholder="Write your end-to-end encrypted message..."></textarea>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <label class="btn secondary sm" style="cursor:pointer;">
+          📎 Attach File
+          <input type="file" id="c-file" style="display:none;" />
+        </label>
+        <span id="c-file-name" style="font-size:12px;color:var(--pr-muted);flex:1;"></span>
+        <button type="button" class="btn" id="btn-send-mail">🚀 Send Encrypted</button>
+      </div>
+      <div class="status-note" id="c-status"></div>
+    </div>
+  </div>
+
+  <script>
+    let currentFilter = 'all';
+    let inboxItems = [];
+    let selectedId = null;
+    let pendingAttachment = null;
+
+    function esc(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function fmtTime(ms) {
+      if (!ms) return '';
+      const d = new Date(ms);
+      const now = new Date();
+      if (d.toDateString() === now.toDateString()) {
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      }
+      return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    }
+
+    function bytesToHex(bytes) {
+      if (!Array.isArray(bytes)) return '';
+      return bytes.map(b => Number(b).toString(16).padStart(2, '0')).join('');
+    }
+
+    async function loadContacts() {
+      try {
+        const r = await fetch('/api/inbox/contacts');
+        if (!r.ok) return;
+        const d = await r.json();
+        const dl = document.getElementById('known-contacts');
+        dl.innerHTML = (d.contacts || []).map(c =>
+          `<option value="${esc(c.address)}">@${esc(c.handle)}</option>`
+        ).join('');
+      } catch (_) {}
+    }
+
+    async function loadInbox() {
+      const q = document.getElementById('inbox-search').value.trim();
+      const url = `/api/inbox?filter=${encodeURIComponent(currentFilter)}&q=${encodeURIComponent(q)}`;
+      try {
+        const r = await fetch(url);
+        if (!r.ok) {
+          document.getElementById('inbox-rows').innerHTML =
+            `<div style="padding:20px;color:var(--pr-muted);">Sign in to view your Unified Inbox.</div>`;
+          return;
+        }
+        const d = await r.json();
+        if (d.address) document.getElementById('my-addr').textContent = d.address;
+        const c = d.counts || {};
+        setPill('cnt-all', c.unread_total || 0);
+        setPill('cnt-mail', c.unread_mail || 0);
+        setPill('cnt-mentions', c.unread_mentions || 0);
+        setPill('cnt-apps', c.unread_apps || 0);
+        inboxItems = d.items || [];
+        renderList();
+        if (selectedId) {
+          const found = inboxItems.find(i => i.id === selectedId);
+          if (found) renderDetail(found);
+        }
+        if (window.PirateShell && window.PirateShell.refreshBadge) {
+          window.PirateShell.refreshBadge();
+        }
+      } catch (e) {
+        document.getElementById('inbox-rows').innerHTML =
+          `<div style="padding:20px;color:var(--pr-danger);">Failed to load inbox.</div>`;
+      }
+    }
+
+    function setPill(id, count) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = count > 99 ? '99+' : String(count);
+      el.classList.toggle('hot', count > 0);
+    }
+
+    function renderList() {
+      const wrap = document.getElementById('inbox-rows');
+      if (!inboxItems.length) {
+        wrap.innerHTML = `<div style="padding:28px 18px;text-align:center;color:var(--pr-muted);font-size:13px;">No messages in this view yet.</div>`;
+        return;
+      }
+      wrap.innerHTML = inboxItems.map(item => {
+        const isSel = item.id === selectedId ? ' selected' : '';
+        const isUnr = (!item.is_read && !item.is_sent) ? ' unread' : '';
+        const dot = (!item.is_read && !item.is_sent) ? '<span class="unread-dot"></span>' : '';
+        const party = item.is_sent ? `To: ${item.to_address}` : item.from_address;
+        return `
+          <div class="msg-row${isSel}${isUnr}" data-id="${esc(item.id)}">
+            <div class="msg-top">
+              <span class="msg-src">${dot}<span>${esc(item.icon)}</span><span>${esc(party)}</span></span>
+              <span class="msg-time">${esc(fmtTime(item.timestamp_ms))}</span>
+            </div>
+            <div class="msg-subj">${esc(item.subject)}</div>
+            <div class="msg-snip">${esc(item.source_app)} · ${esc(item.body)}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderDetail(item) {
+      const pane = document.getElementById('inbox-detail');
+      let attHtml = '';
+      if (item.attachment && item.attachment.cid) {
+        const cidHex = typeof item.attachment.cid === 'string'
+          ? item.attachment.cid
+          : bytesToHex(item.attachment.cid);
+        const safeUrl = window.PirateShell ? window.PirateShell.safeBlobUrl(cidHex) : '';
+        if (safeUrl) {
+          attHtml = `<div style="margin-top:8px;"><a class="att-chip" href="${esc(safeUrl)}" target="_blank" rel="noopener">📎 ${esc(item.attachment.name || 'Download Attachment')}</a></div>`;
+        }
+      }
+      const safeOpenUrl = (item.url && (item.url.startsWith('/') || item.url.startsWith('#'))) ? item.url : '/';
+      pane.innerHTML = `
+        <div class="detail-head">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <span class="badge-chip">${esc(item.icon)} ${esc(item.source_app)}</span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              ${item.can_reply ? `<button type="button" class="btn sm" id="btn-detail-reply">↩️ Reply to ${esc(item.from_address)}</button>` : ''}
+              <a class="btn secondary sm" href="${esc(safeOpenUrl)}">Open in App ↗</a>
+            </div>
+          </div>
+          <h2 class="detail-subj">${esc(item.subject)}</h2>
+          <div class="detail-meta">
+            <span><strong>From:</strong> ${esc(item.from_address)}</span>
+            <span><strong>To:</strong> ${esc(item.to_address)}</span>
+            <span><strong>Date:</strong> ${esc(new Date(item.timestamp_ms).toLocaleString())}</span>
+          </div>
+        </div>
+        <div class="detail-body">${esc(item.body)}</div>
+        ${attHtml}
+      `;
+      const replyBtn = document.getElementById('btn-detail-reply');
+      if (replyBtn) {
+        replyBtn.addEventListener('click', () => {
+          const subj = item.subject.startsWith('Re: ') ? item.subject : 'Re: ' + item.subject;
+          openCompose(item.from_address, subj);
+        });
+      }
+    }
+
+    async function selectItem(id) {
+      selectedId = id;
+      const item = inboxItems.find(i => i.id === id);
+      if (!item) return;
+      renderDetail(item);
+      if (!item.is_read && !item.is_sent) {
+        item.is_read = true;
+        renderList();
+        try {
+          await fetch('/api/inbox/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.id })
+          });
+          loadInbox();
+        } catch (_) {}
+      } else {
+        renderList();
+      }
+    }
+
+    function openCompose(toAddr = '', subject = '') {
+      document.getElementById('c-to').value = toAddr;
+      document.getElementById('c-subject').value = subject;
+      document.getElementById('c-body').value = '';
+      document.getElementById('c-file').value = '';
+      document.getElementById('c-file-name').textContent = '';
+      document.getElementById('c-status').textContent = '';
+      pendingAttachment = null;
+      document.getElementById('compose-modal').classList.remove('hidden');
+      loadContacts();
+    }
+
+    document.getElementById('inbox-rows').addEventListener('click', e => {
+      const row = e.target.closest('.msg-row');
+      if (row) selectItem(row.getAttribute('data-id'));
+    });
+
+    document.getElementById('folder-list').addEventListener('click', e => {
+      const btn = e.target.closest('.folder-btn');
+      if (!btn) return;
+      currentFilter = btn.getAttribute('data-filter');
+      document.querySelectorAll('.folder-btn').forEach(b => b.classList.toggle('active', b === btn));
+      loadInbox();
+    });
+
+    document.getElementById('inbox-search').addEventListener('input', () => loadInbox());
+    document.getElementById('btn-refresh').addEventListener('click', loadInbox);
+    document.getElementById('btn-compose').addEventListener('click', () => openCompose());
+    document.getElementById('btn-close-compose').addEventListener('click', () => {
+      document.getElementById('compose-modal').classList.add('hidden');
+    });
+
+    document.getElementById('btn-copy-addr').addEventListener('click', async () => {
+      const addr = document.getElementById('my-addr').textContent.trim();
+      const ok = window.PirateShell ? await window.PirateShell.copyText(addr) : false;
+      const btn = document.getElementById('btn-copy-addr');
+      btn.textContent = ok ? '✓ Copied!' : addr;
+      setTimeout(() => { btn.textContent = '📋 Copy Address'; }, 1800);
+    });
+
+    document.getElementById('btn-mark-all').addEventListener('click', async () => {
+      try {
+        await fetch('/api/inbox/read', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ all: true })
+        });
+        loadInbox();
+      } catch (_) {}
+    });
+
+    document.getElementById('c-file').addEventListener('change', async e => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      const fn = document.getElementById('c-file-name');
+      fn.textContent = 'Uploading to BLAKE3 vault...';
+      try {
+        const fd = new FormData();
+        fd.append('file', f);
+        const r = await fetch('/api/upload/image', { method: 'POST', body: fd });
+        const d = await r.json();
+        if (!r.ok || !d.cid) throw new Error(d.error || 'Upload failed');
+        const cidBytes = [];
+        for (let i = 0; i < d.cid.length; i += 2) cidBytes.push(parseInt(d.cid.slice(i, i + 2), 16));
+        pendingAttachment = {
+          cid: cidBytes,
+          name: f.name,
+          size: f.size,
+          mime_type: f.type || 'application/octet-stream'
+        };
+        fn.textContent = `✓ Attached: ${f.name}`;
+      } catch (err) {
+        pendingAttachment = null;
+        fn.textContent = 'Upload failed: ' + (err.message || err);
+      }
+    });
+
+    document.getElementById('btn-send-mail').addEventListener('click', async () => {
+      const to = document.getElementById('c-to').value.trim();
+      const subject = document.getElementById('c-subject').value.trim();
+      const body = document.getElementById('c-body').value.trim();
+      const st = document.getElementById('c-status');
+      if (!to) { st.textContent = 'Enter a recipient address (e.g. depressobbq@pirate.radio).'; return; }
+      if (!body && !pendingAttachment) { st.textContent = 'Write a message or attach a file.'; return; }
+      st.textContent = 'Encrypting & broadcasting across P2P swarm...';
+      try {
+        const r = await fetch('/api/inbox/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to,
+            subject: subject || null,
+            body,
+            attachment: pendingAttachment
+          })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.success) {
+          st.textContent = d.error || `Error (${r.status})`;
+          return;
+        }
+        st.textContent = `✓ Encrypted mail sent to ${d.to_address}!`;
+        setTimeout(() => {
+          document.getElementById('compose-modal').classList.add('hidden');
+          loadInbox();
+        }, 700);
+      } catch (err) {
+        st.textContent = 'Network error: ' + (err.message || err);
+      }
+    });
+
+    loadInbox();
+    loadContacts();
+    setInterval(loadInbox, 15000);
+  </script>
+</body>
+</html>

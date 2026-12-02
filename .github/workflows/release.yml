@@ -70,7 +70,7 @@ jobs:
           AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
         run: cargo build --release --target x86_64-pc-windows-gnu -p pirate-radio -p pirate-radio-desktop
 
-      - name: Verify Windows executables are standalone (no non-system MinGW DLLs)
+      - name: Verify Windows executables are standalone (no non-system MinGW DLLs, GUI subsystem for desktop)
         run: |
           for exe in target/x86_64-pc-windows-gnu/release/pirate-radio.exe target/x86_64-pc-windows-gnu/release/pirate-radio-desktop.exe; do
             echo "=== Checking DLL imports for $exe ==="
@@ -80,6 +80,12 @@ jobs:
               exit 1
             fi
           done
+          echo "=== Verifying GUI subsystem on pirate-radio-desktop.exe ==="
+          x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-gnu/release/pirate-radio-desktop.exe | grep -i "Subsystem"
+          if ! x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-gnu/release/pirate-radio-desktop.exe | grep -q "Windows GUI"; then
+            echo "ERROR: pirate-radio-desktop.exe is not using the Windows GUI subsystem!" >&2
+            exit 1
+          fi
 
       - name: Download AppImage Type 2 runtime
         run: |

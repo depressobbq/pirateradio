@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PirateForge • Peer-Hosted Code Forge</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2f81f7; --green:#238636; --purple:#8957e5; }
     * { box-sizing:border-box; }
@@ -36,7 +38,7 @@
     .modal { width:min(560px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:20px; display:flex; flex-direction:column; gap:10px; }
   </style>
 </head>
-<body>
+<body data-pr-app="forge">
   <header>
     <div class="brand">🐙 PirateForge <span class="badge">P2P Source Forge</span></div>
     <div class="nav">
@@ -147,7 +149,7 @@
         return;
       }
       box.innerHTML = data.repos.map(r => `
-        <div class="repo-item" onclick="openRepo('${esc(r.repo_key)}')">
+        <div class="repo-item" data-repo-key="${esc(r.repo_key)}">
           <div>
             <div style="color:var(--accent);font-weight:700;font-size:1.05rem;">${esc(r.owner_handle)} / ${esc(r.name)}</div>
             <div style="color:var(--muted);font-size:0.85rem;margin-top:4px;">${esc(r.description || 'No description')}</div>
@@ -161,6 +163,10 @@
         </div>
       `).join('');
     }
+    document.getElementById('repo-list').addEventListener('click', e => {
+      const row = e.target.closest('.repo-item[data-repo-key]');
+      if (row) openRepo(row.getAttribute('data-repo-key'));
+    });
 
     async function openRepo(repoKey) {
       currentRepoKey = repoKey;
@@ -168,15 +174,28 @@
       document.getElementById('detail-view').classList.remove('hidden');
       document.getElementById('file-viewer-card').classList.add('hidden');
       const res = await fetch('/api/forge/repo/' + encodeURIComponent(repoKey));
+      if (!res.ok) {
+        document.getElementById('detail-title').textContent = 'Repository not found';
+        document.getElementById('detail-desc').textContent = `HTTP ${res.status}`;
+        return;
+      }
       const data = await res.json();
+      if (!data.repo) return;
+      const isOwner = String(data.repo.owner_handle || '').replace(/^@/, '').toLowerCase() === '__PIRATE_HANDLE__'.replace(/^@/, '').toLowerCase();
       document.getElementById('detail-title').textContent = `${data.repo.owner_handle} / ${data.repo.name}`;
       document.getElementById('detail-desc').textContent = `${data.repo.description || ''} • License: ${data.repo.license}`;
       document.getElementById('detail-stars').textContent = data.repo.stars;
+      const starBtn = document.getElementById('btn-star');
+      if (starBtn) starBtn.style.borderColor = data.repo.starred_by_me ? 'var(--accent)' : '';
+      const commitBtn = document.getElementById('btn-open-commit');
+      const editBtn = document.getElementById('btn-edit-current');
+      if (commitBtn) commitBtn.classList.toggle('hidden', !isOwner);
+      if (editBtn) editBtn.classList.toggle('hidden', !isOwner);
 
       document.getElementById('file-tree').innerHTML = (data.files || []).map(f => `
-        <div class="file-row" onclick="viewFile('${esc(f.path)}', '${esc(f.cid)}')">
+        <div class="file-row" data-file-path="${esc(f.path)}" data-file-cid="${esc(f.cid)}">
           <span>📄 ${esc(f.path)}</span>
-          <span style="color:var(--muted);font-size:0.8rem;">${f.size} B • ${esc(f.cid.slice(0,10))}</span>
+          <span style="color:var(--muted);font-size:0.8rem;">${f.size} B • ${esc(String(f.cid || '').slice(0,10))}</span>
         </div>
       `).join('') || '<div style="padding:16px;color:var(--muted);">Empty repository.</div>';
 
@@ -187,29 +206,53 @@
         </div>
       `).join('');
 
-      document.getElementById('issues-list').innerHTML = (data.issues || []).map(i => `
+      document.getElementById('issues-list').innerHTML = (data.issues || []).map(i => {
+        const stCls = i.status === 'closed' ? 'closed' : 'open';
+        const labelsHtml = (i.labels || []).map(l => `<span class="badge" style="margin-left:4px;">${esc(l)}</span>`).join('');
+        return `
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong>${esc(i.title)}</strong>
-            <span class="badge ${esc(i.status)}">${esc(i.status.toUpperCase())}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div><strong>${esc(i.title)}</strong>${labelsHtml}</div>
+            <span class="badge ${stCls}">${esc(i.status.toUpperCase())}</span>
           </div>
           <div style="color:var(--muted);font-size:0.82rem;margin:4px 0 8px;">Opened by @${esc(i.author_handle)}</div>
           <div style="white-space:pre-wrap;margin-bottom:10px;">${esc(i.body)}</div>
-          ${(i.comments || []).map(cm => `<div style="border-top:1px solid var(--border);padding:8px 0;font-size:0.86rem;"><strong>@${esc(cm.author_handle)}</strong>: ${esc(cm.body)} ${cm.set_status ? `<span class="badge ${esc(cm.set_status)}">${esc(cm.set_status)}</span>` : ''}</div>`).join('')}
+          ${(i.comments || []).map(cm => {
+            const cCls = cm.set_status === 'closed' ? 'closed' : (cm.set_status === 'open' ? 'open' : '');
+            return `<div style="border-top:1px solid var(--border);padding:8px 0;font-size:0.86rem;"><strong>@${esc(cm.author_handle)}</strong>: ${esc(cm.body)} ${cCls ? `<span class="badge ${cCls}">${esc(cCls)}</span>` : ''}</div>`;
+          }).join('')}
           <div style="display:flex;gap:8px;margin-top:10px;">
             <input id="cm-${esc(i.id)}" placeholder="Add comment..." style="flex:1;" />
-            <button class="btn secondary" onclick="commentIssue('${esc(i.id)}', null)">Comment</button>
-            <button class="btn secondary" onclick="commentIssue('${esc(i.id)}', '${i.status === 'open' ? 'closed' : 'open'}')">${i.status === 'open' ? 'Close' : 'Reopen'}</button>
+            <button class="btn secondary" data-iss-id="${esc(i.id)}" data-iss-st="">Comment</button>
+            <button class="btn secondary" data-iss-id="${esc(i.id)}" data-iss-st="${i.status === 'open' ? 'closed' : 'open'}">${i.status === 'open' ? 'Close' : 'Reopen'}</button>
           </div>
         </div>
-      `).join('') || '<div class="card" style="color:var(--muted);">No issues yet.</div>';
+      `;
+      }).join('') || '<div class="card" style="color:var(--muted);">No issues yet.</div>';
 
       const readme = (data.files || []).find(f => f.path.toLowerCase() === 'readme.md');
       if (readme) viewFile(readme.path, readme.cid);
     }
 
+    document.getElementById('file-tree').addEventListener('click', e => {
+      const row = e.target.closest('.file-row[data-file-cid]');
+      if (row) viewFile(row.getAttribute('data-file-path'), row.getAttribute('data-file-cid'));
+    });
+    document.getElementById('issues-list').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-iss-id]');
+      if (!btn) return;
+      const st = btn.getAttribute('data-iss-st') || null;
+      commentIssue(btn.getAttribute('data-iss-id'), st);
+    });
+
     async function viewFile(path, cid) {
       const res = await fetch('/api/forge/file/' + encodeURIComponent(cid));
+      if (!res.ok) {
+        document.getElementById('viewer-path').textContent = path + ' (unavailable)';
+        document.getElementById('viewer-content').textContent = `Could not fetch file block (HTTP ${res.status}).`;
+        document.getElementById('file-viewer-card').classList.remove('hidden');
+        return;
+      }
       const text = await res.text();
       currentFilePath = path;
       currentFileText = text;
@@ -268,7 +311,11 @@
           readme: document.getElementById('new-repo-readme').value
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { alert(data.error || `Failed to create repo (${res.status})`); return; }
+      document.getElementById('new-repo-name').value = '';
+      document.getElementById('new-repo-desc').value = '';
+      document.getElementById('new-repo-readme').value = '';
       closeModals();
       if (data.repo_key) openRepo(data.repo_key);
       else loadRepos();
@@ -278,11 +325,16 @@
       const content = document.getElementById('commit-content').value;
       const message = document.getElementById('commit-msg').value.trim();
       if (!path || !message) return;
-      await fetch(`/api/forge/repo/${encodeURIComponent(currentRepoKey)}/commit`, {
+      const res = await fetch(`/api/forge/repo/${encodeURIComponent(currentRepoKey)}/commit`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message, files: [{ path, content }] })
       });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        alert(d.error || `Commit failed (${res.status})`);
+        return;
+      }
       closeModals();
       openRepo(currentRepoKey);
     };
@@ -297,6 +349,7 @@
       });
       document.getElementById('issue-title').value = '';
       document.getElementById('issue-body').value = '';
+      document.getElementById('issue-labels').value = '';
       openRepo(currentRepoKey);
     };
     document.getElementById('btn-star').onclick = async () => {

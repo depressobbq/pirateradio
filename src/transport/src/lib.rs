@@ -1,4 +1,5 @@
 pub mod acoustic;
+pub mod bluetooth;
 pub mod kiss;
 pub mod meshtastic;
 pub mod physical;
@@ -8,6 +9,7 @@ pub mod router;
 pub mod tcp;
 
 use serde::{Deserialize, Serialize};
+pub use async_trait::async_trait;
 use std::fmt;
 use std::net::SocketAddr;
 use tokio::sync::broadcast;
@@ -157,8 +159,13 @@ pub trait TransportAdapter: Send + Sync {
 }
 
 pub use acoustic::{
-    decode_wav_to_events, decode_wav_to_pcm48k, encode_event_to_wav, encode_pcm16_to_wav,
-    AcousticBaud, ACOUSTIC_SAMPLE_RATE,
+    decode_wav_to_events, decode_wav_to_events_with_key, decode_wav_to_pcm48k,
+    encode_event_to_wav, encode_event_to_wav_with_key, encode_pcm16_to_wav,
+    list_system_audio_sinks, AcousticBaud, AcousticOutputRoute, AcousticTransportAdapter,
+    AcousticTxBurst, AudioSinkInfo, ACOUSTIC_SAMPLE_RATE,
+};
+pub use bluetooth::{
+    resolve_bluetooth_serial_port, scan_bluetooth_devices, BluetoothDeviceInfo, BluetoothScanResult,
 };
 pub use kiss::{HayesMode, KissTransportAdapter};
 pub use meshtastic::MeshtasticTransportAdapter;

@@ -18,7 +18,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use pirate_block::{parse_hex_32, to_hex, Block, DirectoryManifest};
+use pirate_block::{parse_hex_32, to_hex, DirectoryManifest};
 use pirate_storage::BlockStore;
 use pirate_transport::TransportEvent;
 use serde::{Deserialize, Serialize};
@@ -142,6 +142,8 @@ pub struct AttachTransportBody {
     pub target: String,
     pub dial_number: Option<String>,
     pub auto_answer: Option<bool>,
+    pub mtu: Option<usize>,
+    pub bandwidth: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -151,9 +153,64 @@ pub struct AcousticEncodeBody {
     pub baud: Option<u32>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DetachTransportBody {
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AcousticActivateBody {
+    pub baud: Option<u32>,
+    pub route: Option<String>,
+    pub target: Option<String>,
+    pub passphrase: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AcousticTestBurstBody {
+    pub text: Option<String>,
+    pub baud: Option<u32>,
+    pub route: Option<String>,
+    pub target: Option<String>,
+    pub loopback: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BluetoothEngageBody {
+    pub address: Option<String>,
+    pub name: Option<String>,
+    pub serial_port: Option<String>,
+    pub channel: Option<u8>,
+    pub mtu: Option<usize>,
+}
+
 // ========================================================================= //
 // SHARED GATEWAY UTILITIES                                                  //
 // ========================================================================= //
+
+fn encode_base64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
 
 pub fn html_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -201,6 +258,10 @@ pub fn detect_mime(data: &[u8]) -> &'static str {
         "image/gif"
     } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
         "image/webp"
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WAVE" {
+        "audio/wav"
+    } else if data.starts_with(b"fLaC") {
+        "audio/flac"
     } else if data.starts_with(b"wOFF") {
         "font/woff"
     } else if data.starts_with(b"wOF2") {
@@ -213,18 +274,32 @@ pub fn detect_mime(data: &[u8]) -> &'static str {
         || (data.starts_with(b"<?xml") && data.windows(4).any(|w| w == b"<svg"))
     {
         "image/svg+xml"
-    } else if data.len() >= 8
-        && (&data[4..8] == b"ftyp"
-            || data.starts_with(b"\x00\x00\x00\x18ftypmp42")
-            || &data[4..8] == b"moov")
-    {
+    } else if data.len() >= 12 && &data[4..8] == b"ftyp" {
+        let brand = &data[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            "image/avif"
+        } else if brand == b"M4A " || brand == b"M4B " {
+            "audio/mp4"
+        } else {
+            "video/mp4"
+        }
+    } else if data.len() >= 8 && &data[4..8] == b"moov" {
         "video/mp4"
     } else if data.starts_with(b"\x1a\x45\xdf\xa3") {
         "video/webm"
-    } else if data.starts_with(b"ID3") || data.starts_with(b"\xff\xfb") {
+    } else if data.starts_with(b"ID3")
+        || data.starts_with(b"\xff\xfb")
+        || data.starts_with(b"\xff\xfa")
+        || data.starts_with(b"\xff\xf3")
+        || data.starts_with(b"\xff\xf2")
+    {
         "audio/mpeg"
+    } else if data.starts_with(b"\xff\xf1") || data.starts_with(b"\xff\xf9") {
+        "audio/aac"
     } else if data.starts_with(b"OggS") {
         "audio/ogg"
+    } else if data.starts_with(b"%PDF-") {
+        "application/pdf"
     } else if data.starts_with(b"NES\x1a") {
         "application/octet-stream"
     } else if data.starts_with(b"PK\x03\x04") {
@@ -235,37 +310,9 @@ pub fn detect_mime(data: &[u8]) -> &'static str {
 }
 
 /// Parses a single HTTP `Range: bytes=start-end` header against `total_len`.
+#[cfg(test)]
 fn parse_byte_range(range_header: &str, total_len: usize) -> Option<(usize, usize)> {
-    if total_len == 0 {
-        return None;
-    }
-    let spec = range_header.trim().strip_prefix("bytes=")?;
-    let first = spec.split(',').next()?.trim();
-    let (start_s, end_s) = first.split_once('-')?;
-
-    if start_s.is_empty() {
-        // Suffix range: bytes=-500
-        let suffix: usize = end_s.parse().ok()?;
-        if suffix == 0 {
-            return None;
-        }
-        let start = total_len.saturating_sub(suffix);
-        Some((start, total_len - 1))
-    } else {
-        let start: usize = start_s.parse().ok()?;
-        if start >= total_len {
-            return None;
-        }
-        let end = if end_s.is_empty() {
-            total_len - 1
-        } else {
-            end_s.parse::<usize>().ok()?.min(total_len - 1)
-        };
-        if start > end {
-            return None;
-        }
-        Some((start, end))
-    }
+    crate::net::parse_http_byte_range(range_header, total_len)
 }
 
 // ========================================================================= //
@@ -275,6 +322,9 @@ fn parse_byte_range(range_header: &str, total_len: usize) -> Option<(usize, usiz
 pub fn build_router(state: Arc<Mutex<NodeState>>) -> Router {
     Router::new()
         // Core Gateway Portal, Search, Blobs & PNS Hosting
+        .route("/ui/theme.css", get(ui_theme_css_handler))
+        .route("/ui/shell.js", get(ui_shell_js_handler))
+        .route("/api/theme", get(api_theme_get_handler).post(api_theme_set_handler))
         .route("/portal", get(portal_home_handler))
         .route("/storage", get(storage_ui_handler))
         .route("/search", get(search_handler))
@@ -297,11 +347,19 @@ pub fn build_router(state: Arc<Mutex<NodeState>>) -> Router {
         .route("/api/network/invite", get(api_network_invite_handler))
         .route("/api/network/public-nodes", get(api_network_public_nodes_handler))
         .route("/api/network/announce-public", post(api_network_announce_public_handler))
-        // Transport-Agnostic Link Manager & Bell 202 Acoustic Voice-Modem APIs
+        // Transport-Agnostic Link Manager, Bluetooth Discovery & Bell 202 Acoustic Voice-Modem APIs
         .route("/api/transports", get(api_transports_list_handler))
         .route("/api/transports/attach", post(api_transports_attach_handler))
+        .route("/api/transports/detach", post(api_transports_detach_handler))
+        .route("/api/transports/audio/sinks", get(api_transports_audio_sinks_handler))
+        .route("/api/transports/acoustic/activate", post(api_transports_acoustic_activate_handler))
+        .route("/api/transports/acoustic/deactivate", post(api_transports_acoustic_deactivate_handler))
+        .route("/api/transports/acoustic/test-burst", post(api_transports_acoustic_test_burst_handler))
+        .route("/api/transports/acoustic/tx-poll", get(api_transports_acoustic_tx_poll_handler))
         .route("/api/transports/acoustic/encode", post(api_transports_acoustic_encode_handler))
         .route("/api/transports/acoustic/decode", post(api_transports_acoustic_decode_handler))
+        .route("/api/transports/bluetooth/scan", get(api_transports_bluetooth_scan_handler))
+        .route("/api/transports/bluetooth/engage", post(api_transports_bluetooth_engage_handler))
         // Sovereign Identity Onboarding, Sign-In & Sign-Out APIs
         .route("/api/auth/status", get(api_auth_status_handler))
         .route("/api/auth/generate-mnemonic", post(api_auth_generate_mnemonic_handler))
@@ -361,6 +419,8 @@ fn is_loopback_origin(origin_header: &str) -> bool {
 fn is_allowed_while_signed_out(path: &str) -> bool {
     path == "/"
         || path == "/spaces"
+        || path.starts_with("/ui/")
+        || path == "/api/theme"
         || path.starts_with("/api/auth/")
         || path == "/api/devices/pair/request"
         || path == "/api/devices/pair/poll"
@@ -372,6 +432,7 @@ fn is_allowed_while_signed_out(path: &str) -> bool {
         || path == "/api/network/public-nodes"
         || path == "/api/node/telemetry"
         || path == "/api/node/shutdown"
+        || path.starts_with("/api/transports")
 }
 
 fn is_private_endpoint(path: &str) -> bool {
@@ -385,6 +446,9 @@ fn is_private_endpoint(path: &str) -> bool {
         || path.starts_with("/api/bridge")
         || path == "/api/curation/prefs"
         || path.starts_with("/api/notifications")
+        || path.starts_with("/api/inbox")
+        || path == "/inbox"
+        || path == "/apps/inbox"
         || path == "/api/node/shutdown"
 }
 
@@ -559,21 +623,34 @@ pub async fn api_upload_image_handler(
                         .into_response();
                 }
 
-                let block = match Block::new(bytes.to_vec()) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            Json(serde_json::json!({ "error": format!("Block creation failed: {}", e) })),
-                        )
-                            .into_response()
+                let (block, chunk_count) = {
+                    let mut guard = state.lock().unwrap();
+                    match crate::net::store_chunked_asset_for_node(
+                        &mut guard,
+                        bytes.to_vec(),
+                        mime,
+                        true,
+                    ) {
+                        Ok(res) => res,
+                        Err(e) => {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({ "error": format!("Block creation failed: {}", e) })),
+                            )
+                                .into_response()
+                        }
                     }
                 };
                 let hex_cid = to_hex(&block.cid);
-
-                {
-                    let mut guard = state.lock().unwrap();
-                    let _ = guard.vault.store_block(&block, true);
+                if block.data.len() <= crate::net::MAX_PUSH_BLOCK_BYTES {
+                    let s_push = Arc::clone(&state);
+                    let push_evt = TransportEvent::BlockResponse {
+                        request_id: format!("push:{}", hex_cid),
+                        block,
+                    };
+                    tokio::spawn(async move {
+                        broadcast_event(&s_push, &push_evt).await;
+                    });
                 }
 
                 return Json(serde_json::json!({
@@ -582,6 +659,7 @@ pub async fn api_upload_image_handler(
                     "url": format!("/blob/{}", hex_cid),
                     "mime": mime,
                     "filename": filename,
+                    "chunks": chunk_count,
                 }))
                 .into_response();
             }
@@ -647,21 +725,34 @@ pub async fn api_upload_font_handler(
                     clean_name
                 };
 
-                let block = match Block::new(bytes.to_vec()) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            Json(serde_json::json!({ "error": format!("Font block creation failed: {}", e) })),
-                        )
-                            .into_response()
+                let (block, _chunk_count) = {
+                    let mut guard = state.lock().unwrap();
+                    match crate::net::store_chunked_asset_for_node(
+                        &mut guard,
+                        bytes.to_vec(),
+                        detected,
+                        true,
+                    ) {
+                        Ok(res) => res,
+                        Err(e) => {
+                            return (
+                                StatusCode::BAD_REQUEST,
+                                Json(serde_json::json!({ "error": format!("Font block creation failed: {}", e) })),
+                            )
+                                .into_response()
+                        }
                     }
                 };
                 let hex_cid = to_hex(&block.cid);
-
-                {
-                    let mut guard = state.lock().unwrap();
-                    let _ = guard.vault.store_block(&block, true);
+                if block.data.len() <= crate::net::MAX_PUSH_BLOCK_BYTES {
+                    let s_push = Arc::clone(&state);
+                    let push_evt = TransportEvent::BlockResponse {
+                        request_id: format!("push:{}", hex_cid),
+                        block,
+                    };
+                    tokio::spawn(async move {
+                        broadcast_event(&s_push, &push_evt).await;
+                    });
                 }
 
                 return Json(serde_json::json!({
@@ -728,6 +819,8 @@ pub async fn api_profile_get_handler(
                 custom_font_cid = Some(guard.custom_font_cid.clone());
                 name_animation = Some(guard.name_animation.clone());
                 badge_style = Some(guard.badge_style.clone());
+            } else if let Some(h) = guard.vault.find_handle_by_pubkey(&pk_bytes) {
+                target_handle = Some(h);
             }
         }
     } else if let Some(ref h) = query.handle {
@@ -774,6 +867,19 @@ pub async fn api_profile_get_handler(
                 badge_style = Some(prof.badge_style);
                 updated_at = prof.updated_at;
             }
+        } else if let Some((pk, found_h)) = guard.vault.find_author_pubkey_by_handle(clean) {
+            target_pubkey = Some(pk);
+            target_handle = Some(found_h);
+            if let Ok(Some(prof)) = guard.vault.get_user_profile(&pk) {
+                avatar = Some(prof.avatar);
+                bio = Some(prof.bio);
+                custom_status = Some(prof.custom_status);
+                custom_font = Some(prof.custom_font);
+                custom_font_cid = Some(prof.custom_font_cid);
+                name_animation = Some(prof.name_animation);
+                badge_style = Some(prof.badge_style);
+                updated_at = prof.updated_at;
+            }
         } else if let Ok(friends) = guard.vault.get_all_friends() {
             if let Some(f) = friends
                 .iter()
@@ -787,11 +893,23 @@ pub async fn api_profile_get_handler(
         }
     }
 
-    let (final_pk, final_handle, is_self) = match (target_pubkey, target_handle) {
+    let explicit_query = query
+        .pubkey
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || query
+            .handle
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+
+    // Never fall back to the local user's own profile when an explicit remote handle/pubkey
+    // was queried and isn't cached yet in our local vault!
+    let (final_pk_opt, final_handle, is_self, found) = match (target_pubkey, target_handle) {
         (Some(pk), Some(h)) => {
-            let is_self =
-                pk == my_pubkey || h.trim_start_matches('@').eq_ignore_ascii_case(&my_handle);
-            (pk, h, is_self)
+            let is_self = pk == my_pubkey;
+            (Some(pk), h, is_self, true)
         }
         (Some(pk), None) => {
             let is_self = pk == my_pubkey;
@@ -800,9 +918,19 @@ pub async fn api_profile_get_handler(
             } else {
                 to_hex(&pk)[..8].to_string()
             };
-            (pk, h, is_self)
+            (Some(pk), h, is_self, true)
         }
-        _ => (my_pubkey, guard.handle.clone(), true),
+        _ if explicit_query => {
+            let requested = query
+                .handle
+                .as_deref()
+                .map(|s| s.trim().trim_start_matches('@').to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| query.pubkey.as_deref().map(|s| s.trim().to_string()))
+                .unwrap_or_else(|| "unknown".to_string());
+            (None, requested, false, false)
+        }
+        _ => (Some(my_pubkey), guard.handle.clone(), true, true),
     };
 
     if is_self {
@@ -815,9 +943,9 @@ pub async fn api_profile_get_handler(
         badge_style = Some(guard.badge_style.clone());
     }
 
-    let final_pk_hex = to_hex(&final_pk);
+    let final_pk_hex = final_pk_opt.map(|pk| to_hex(&pk)).unwrap_or_default();
 
-    let is_friend = if is_self {
+    let is_friend = if is_self || final_pk_hex.is_empty() {
         false
     } else {
         guard.vault.get_friend(&final_pk_hex).ok().flatten().is_some()
@@ -836,20 +964,24 @@ pub async fn api_profile_get_handler(
     };
 
     let all_claims = guard.vault.get_all_pns_claims().unwrap_or_default();
-    let domains: Vec<serde_json::Value> = all_claims
-        .iter()
-        .filter(|c| c.owner_pubkey == final_pk)
-        .map(|c| {
-            serde_json::json!({
-                "handle": c.handle,
-                "hash": to_hex(&c.hash),
-                "is_primary": c.handle.trim_start_matches('@').eq_ignore_ascii_case(final_handle.trim_start_matches('@')),
-                "timestamp": c.timestamp,
+    let domains: Vec<serde_json::Value> = match final_pk_opt {
+        Some(final_pk) => all_claims
+            .iter()
+            .filter(|c| c.owner_pubkey == final_pk)
+            .map(|c| {
+                serde_json::json!({
+                    "handle": c.handle,
+                    "hash": to_hex(&c.hash),
+                    "is_primary": c.handle.trim_start_matches('@').eq_ignore_ascii_case(final_handle.trim_start_matches('@')),
+                    "timestamp": c.timestamp,
+                })
             })
-        })
-        .collect();
+            .collect(),
+        None => Vec::new(),
+    };
 
     Json(serde_json::json!({
+        "found": found,
         "node_id": final_pk_hex,
         "handle": final_handle,
         "avatar": avatar,
@@ -863,8 +995,8 @@ pub async fn api_profile_get_handler(
         "is_self": is_self,
         "is_friend": is_friend,
         "domains": domains,
-        "is_public": guard.is_public,
-        "public_addr": guard.public_addr,
+        "is_public": if is_self { guard.is_public } else { false },
+        "public_addr": if is_self { guard.public_addr.clone() } else { None },
     }))
     .into_response()
 }
@@ -873,51 +1005,58 @@ pub async fn api_profile_update_handler(
     State(state): State<Arc<Mutex<NodeState>>>,
     Json(body): Json<UpdateProfileRequest>,
 ) -> impl IntoResponse {
-    let mut guard = state.lock().unwrap();
-    let new_handle = body
-        .handle
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| guard.handle.clone());
-    let new_avatar = body.avatar.unwrap_or_else(|| guard.avatar.clone());
-    let new_bio = body.bio.unwrap_or_else(|| guard.bio.clone());
-    let new_status = body
-        .custom_status
-        .unwrap_or_else(|| guard.custom_status.clone());
-    let new_font = body
-        .custom_font
-        .unwrap_or_else(|| guard.custom_font.clone());
-    let new_font_cid = body
-        .custom_font_cid
-        .unwrap_or_else(|| guard.custom_font_cid.clone());
-    let new_anim = body
-        .name_animation
-        .unwrap_or_else(|| guard.name_animation.clone());
-    let new_badge = body
-        .badge_style
-        .unwrap_or_else(|| guard.badge_style.clone());
+    let resp_json = {
+        let mut guard = state.lock().unwrap();
+        let new_handle = body
+            .handle
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| guard.handle.clone());
+        let new_avatar = body.avatar.unwrap_or_else(|| guard.avatar.clone());
+        let new_bio = body.bio.unwrap_or_else(|| guard.bio.clone());
+        let new_status = body
+            .custom_status
+            .unwrap_or_else(|| guard.custom_status.clone());
+        let new_font = body
+            .custom_font
+            .unwrap_or_else(|| guard.custom_font.clone());
+        let new_font_cid = body
+            .custom_font_cid
+            .unwrap_or_else(|| guard.custom_font_cid.clone());
+        let new_anim = body
+            .name_animation
+            .unwrap_or_else(|| guard.name_animation.clone());
+        let new_badge = body
+            .badge_style
+            .unwrap_or_else(|| guard.badge_style.clone());
 
-    guard.update_profile(
-        new_handle,
-        new_avatar,
-        new_bio,
-        new_status,
-        new_font,
-        new_font_cid,
-        new_anim,
-        new_badge,
-    );
+        guard.update_profile(
+            new_handle,
+            new_avatar,
+            new_bio,
+            new_status,
+            new_font,
+            new_font_cid,
+            new_anim,
+            new_badge,
+        );
 
-    Json(serde_json::json!({
-        "success": true,
-        "handle": guard.handle,
-        "avatar": guard.avatar,
-        "bio": guard.bio,
-        "custom_status": guard.custom_status,
-        "custom_font": guard.custom_font,
-        "custom_font_cid": guard.custom_font_cid,
-        "name_animation": guard.name_animation,
-        "badge_style": guard.badge_style,
-    }))
+        serde_json::json!({
+            "success": true,
+            "handle": guard.handle,
+            "avatar": guard.avatar,
+            "bio": guard.bio,
+            "custom_status": guard.custom_status,
+            "custom_font": guard.custom_font,
+            "custom_font_cid": guard.custom_font_cid,
+            "name_animation": guard.name_animation,
+            "badge_style": guard.badge_style,
+        })
+    };
+
+    // Gossip the updated signed profile across connected peers & relays
+    crate::net::broadcast_local_profile(&state).await;
+
+    Json(resp_json)
 }
 
 // ========================================================================= //
@@ -1111,6 +1250,7 @@ pub async fn api_auth_signin_handler(
     };
 
     crate::pns::ensure_local_handle_claim(&state, &handle, &identity).await;
+    crate::net::broadcast_local_profile(&state).await;
 
     let mut connected_peer: Option<String> = None;
     let mut peer_warning: Option<String> = None;
@@ -1206,6 +1346,7 @@ pub async fn api_auth_unlock_handler(
 
     if !is_linked {
         crate::pns::ensure_local_handle_claim(&state, &handle, &identity).await;
+    crate::net::broadcast_local_profile(&state).await;
     }
 
     println!(
@@ -2186,19 +2327,23 @@ pub async fn blob_handler(
         }
     }
 
-    if let Some(block) = fetch_site_block_on_demand(&state, target_cid).await {
-        let mime = detect_mime(&block.data);
-        let total_len = block.data.len();
+    let range_val = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match crate::net::fetch_asset_range_on_demand(&state, target_cid, range_val).await {
+        Ok(Some(slice)) => {
+            let mime = slice
+                .mime_hint
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| detect_mime(&slice.data))
+                .to_string();
 
-        if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-            if let Some((start, end)) = parse_byte_range(range_val, total_len) {
-                let slice = block.data[start..=end].to_vec();
-                let content_range = format!("bytes {}-{}/{}", start, end, total_len);
-                let content_len = slice.len().to_string();
+            if slice.is_partial {
+                let content_range = format!("bytes {}-{}/{}", slice.start, slice.end, slice.total_len);
+                let content_len = slice.data.len().to_string();
                 return (
                     StatusCode::PARTIAL_CONTENT,
                     [
-                        (header::CONTENT_TYPE, mime.to_string()),
+                        (header::CONTENT_TYPE, mime),
                         (header::ACCEPT_RANGES, "bytes".to_string()),
                         (header::CONTENT_RANGE, content_range),
                         (header::CONTENT_LENGTH, content_len),
@@ -2207,30 +2352,32 @@ pub async fn blob_handler(
                         (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
                         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                     ],
-                    slice,
-                )
-                    .into_response();
-            } else {
-                return (
-                    StatusCode::RANGE_NOT_SATISFIABLE,
-                    [(header::CONTENT_RANGE, format!("bytes */{}", total_len))],
+                    slice.data,
                 )
                     .into_response();
             }
-        }
 
-        return (
-            [
-                (header::CONTENT_TYPE, mime.to_string()),
-                (header::ACCEPT_RANGES, "bytes".to_string()),
-                (header::ETAG, etag_val),
-                (header::CACHE_CONTROL, "public, max-age=31536000, immutable".to_string()),
-                (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            ],
-            block.data,
-        )
-            .into_response();
+            return (
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::ETAG, etag_val),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable".to_string()),
+                    (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                ],
+                slice.data,
+            )
+                .into_response();
+        }
+        Err(total_len) => {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{}", total_len))],
+            )
+                .into_response();
+        }
+        Ok(None) => {}
     }
 
     (
@@ -2241,6 +2388,137 @@ pub async fn blob_handler(
         ),
     )
         .into_response()
+}
+
+// ========================================================================= //
+// CENTRAL THEME ENGINE & UNIFIED PERSISTENT NAVIGATION SHELL                //
+// ========================================================================= //
+
+const UI_THEME_CSS: &str = include_str!("apps/ui/theme.css");
+const UI_SHELL_JS: &str = include_str!("apps/ui/shell.js");
+const THEME_SETTING_KEY: &str = "ui_theme_v1";
+
+pub async fn ui_theme_css_handler() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        UI_THEME_CSS,
+    )
+}
+
+pub async fn ui_shell_js_handler() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=300"),
+        ],
+        UI_SHELL_JS,
+    )
+}
+
+pub async fn api_theme_get_handler(State(state): State<Arc<Mutex<NodeState>>>) -> impl IntoResponse {
+    let saved = {
+        let guard = state.lock().unwrap();
+        guard
+            .vault
+            .get_local_setting(THEME_SETTING_KEY)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+    };
+    if let Some(theme) = saved {
+        Json(serde_json::json!({ "customized": true, "theme": theme }))
+    } else {
+        Json(serde_json::json!({
+            "customized": false,
+            "theme": {
+                "preset": "citadel",
+                "accent": "",
+                "bg_mode": "none",
+                "bg_preset": "aurora",
+                "bg_url": "",
+                "bg_blur": 0,
+                "bg_dim": 55,
+                "glass_alpha": 86,
+                "font": "sans",
+                "glow": true,
+                "scanlines": false
+            }
+        }))
+    }
+}
+
+pub async fn api_theme_set_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let allowed_presets = ["citadel", "cyber", "phosphor", "corsair", "nordic", "parchment"];
+    let preset = body
+        .get("preset")
+        .and_then(|v| v.as_str())
+        .filter(|p| allowed_presets.contains(p))
+        .unwrap_or("citadel");
+    let accent = body
+        .get("accent")
+        .and_then(|v| v.as_str())
+        .filter(|a| a.len() == 7 && a.starts_with('#') && a[1..].chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or("");
+    let bg_mode = match body.get("bg_mode").and_then(|v| v.as_str()).unwrap_or("none") {
+        "preset" => "preset",
+        "custom" => "custom",
+        _ => "none",
+    };
+    let bg_preset = match body.get("bg_preset").and_then(|v| v.as_str()).unwrap_or("aurora") {
+        "sunset" => "sunset",
+        "deep-sea" => "deep-sea",
+        "void-pulse" => "void-pulse",
+        _ => "aurora",
+    };
+    let bg_url = body
+        .get("bg_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|u| {
+            u.is_empty()
+                || (u.starts_with("/blob/") && u.len() == 70 && u[6..].chars().all(|c| c.is_ascii_hexdigit()))
+                || ((u.starts_with("https://") || u.starts_with("http://"))
+                    && u.len() <= 512
+                    && !u.contains('"')
+                    && !u.contains('\'')
+                    && !u.contains('<')
+                    && !u.contains('>'))
+        })
+        .unwrap_or("");
+    let bg_blur = body.get("bg_blur").and_then(|v| v.as_u64()).unwrap_or(0).min(24);
+    let bg_dim = body.get("bg_dim").and_then(|v| v.as_u64()).unwrap_or(55).min(90);
+    let glass_alpha = body.get("glass_alpha").and_then(|v| v.as_u64()).unwrap_or(86).clamp(45, 98);
+    let font = match body.get("font").and_then(|v| v.as_str()).unwrap_or("sans") {
+        "mono" => "mono",
+        "serif" => "serif",
+        _ => "sans",
+    };
+    let glow = body.get("glow").and_then(|v| v.as_bool()).unwrap_or(true);
+    let scanlines = body.get("scanlines").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    let clean = serde_json::json!({
+        "preset": preset,
+        "accent": accent,
+        "bg_mode": bg_mode,
+        "bg_preset": bg_preset,
+        "bg_url": bg_url,
+        "bg_blur": bg_blur,
+        "bg_dim": bg_dim,
+        "glass_alpha": glass_alpha,
+        "font": font,
+        "glow": glow,
+        "scanlines": scanlines
+    });
+    let json_str = serde_json::to_string(&clean).unwrap_or_default();
+    let guard = state.lock().unwrap();
+    let _ = guard.vault.set_local_setting(THEME_SETTING_KEY, &json_str);
+    Json(serde_json::json!({ "success": true, "theme": clean }))
 }
 
 // ========================================================================= //
@@ -2377,30 +2655,31 @@ pub async fn portal_home_handler(State(state): State<Arc<Mutex<NodeState>>>) -> 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pirate Radio Gateway • Peer-Hosted Web & Apps</title>
+    <title>Pirate Radio Gateway • Peer-Hosted Web &amp; Apps</title>
+    <link rel="stylesheet" href="/ui/theme.css">
+    <script src="/ui/shell.js" defer></script>
     <style>
         body {{
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            background: #1e1f22;
-            color: #dbdee1;
-            padding: 2.5rem 1.5rem;
+            font-family: var(--pr-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
+            background: var(--pr-bg, #1e1f22);
+            color: var(--pr-text, #dbdee1);
             margin: 0;
         }}
-        .container {{ max-width: 1040px; margin: 0 auto; }}
-        .header {{ display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 1.5rem; border-bottom: 1px solid #313338; padding-bottom: 1rem; }}
-        h1 {{ color: #f2f3f5; font-size: 1.6rem; font-weight: 700; margin: 0; }}
-        .card {{ background: #2b2d31; border: 1px solid #3f4147; padding: 1.4rem; border-radius: 8px; margin-bottom: 1.4rem; }}
+        .container {{ max-width: 1080px; margin: 0 auto; padding: 1.6rem 1.25rem 2.5rem; }}
+        .header {{ display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 1.5rem; border-bottom: 1px solid var(--pr-border, #313338); padding-bottom: 1rem; }}
+        h1 {{ color: var(--pr-text-strong, #f2f3f5); font-size: 1.6rem; font-weight: 700; margin: 0; }}
+        .card {{ background: var(--pr-surface, #2b2d31); border: 1px solid var(--pr-border, #3f4147); padding: 1.4rem; border-radius: 10px; margin-bottom: 1.4rem; }}
         .search-box {{ display: flex; gap: 8px; margin: 1.2rem 0; }}
-        .search-input, .domain-input {{ flex: 1; min-width: 180px; padding: 10px 14px; background: #1e1f22; border: 1px solid #3f4147; border-radius: 6px; color: #fff; font-size: 14px; outline: none; }}
-        .search-input:focus, .domain-input:focus {{ border-color: #5865f2; }}
-        .search-btn {{ background: #5865f2; color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-weight: 600; cursor: pointer; }}
+        .search-input, .domain-input {{ flex: 1; min-width: 180px; padding: 10px 14px; background: var(--pr-input-bg, #1e1f22); border: 1px solid var(--pr-border, #3f4147); border-radius: 6px; color: var(--pr-text-strong, #fff); font-size: 14px; outline: none; }}
+        .search-input:focus, .domain-input:focus {{ border-color: var(--pr-accent, #5865f2); }}
+        .search-btn {{ background: var(--pr-accent, #5865f2); color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-weight: 600; cursor: pointer; }}
         .domain-btn {{ background: #23a55a; color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-weight: 600; cursor: pointer; }}
-        .btn-link {{ background: #383a40; color: #f2f3f5; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 0.9rem; font-weight: 600; }}
-        code {{ background: #1e1f22; padding: 2px 6px; border-radius: 4px; color: #f2f3f5; font-family: monospace; font-size: 0.85rem; }}
+        .btn-link {{ background: var(--pr-surface-2, #383a40); color: var(--pr-text-strong, #f2f3f5); padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 0.9rem; font-weight: 600; }}
+        code {{ background: var(--pr-input-bg, #1e1f22); padding: 2px 6px; border-radius: 4px; color: var(--pr-text-strong, #f2f3f5); font-family: monospace; font-size: 0.85rem; }}
         .domain-form {{ display: flex; gap: 10px; flex-wrap: wrap; margin-top: 10px; }}
     </style>
 </head>
-<body>
+<body data-pr-app="portal">
     <div class="container">
         <div class="header">
             <div>
@@ -2766,25 +3045,24 @@ pub async fn api_notifications_handler(
         }
     }
 
-    // 2. Unread direct messages
-    if let Ok(friends) = guard.vault.get_all_friends() {
-        for friend in friends {
-            if let Ok(dms) = guard
-                .vault
-                .get_direct_messages_between(&my_pk_hex, &friend.pubkey, 20)
-            {
-                for dm in dms {
-                    if !dm.is_read && dm.from_pubkey != my_pk_hex {
-                        items.push(serde_json::json!({
-                            "kind": "dm",
-                            "icon": "✉️",
-                            "title": format!("Direct Message from @{}", friend.handle),
-                            "body": dm.content.chars().take(120).collect::<String>(),
-                            "url": "#dm",
-                            "timestamp": dm.timestamp / 1000,
-                        }));
-                    }
-                }
+    // 2. Unread direct messages & <handle>@pirate.radio mail (friends AND non-friends!)
+    if let Ok(dms) = guard.vault.get_all_direct_messages_for_user(&my_pk_hex, 50) {
+        for dm in dms {
+            if !dm.is_read && dm.from_pubkey != my_pk_hex {
+                let (subj, body) = crate::apps::inbox::decode_mail_payload(&dm.content);
+                let title = if let Some(s) = subj {
+                    format!("Mail from {}: {}", crate::apps::inbox::format_pirate_address(&dm.from_handle), s)
+                } else {
+                    format!("Direct Message from @{}", dm.from_handle.trim_start_matches('@'))
+                };
+                items.push(serde_json::json!({
+                    "kind": "dm",
+                    "icon": "📧",
+                    "title": title,
+                    "body": body.chars().take(120).collect::<String>(),
+                    "url": "/inbox",
+                    "timestamp": dm.timestamp / 1000,
+                }));
             }
         }
     }
@@ -2807,7 +3085,12 @@ pub async fn api_notifications_handler(
             if my_video_ids.contains(&c.record_key) && to_hex(&c.author_pubkey) != my_pk_hex {
                 let text = serde_json::from_str::<serde_json::Value>(&c.payload_json)
                     .ok()
-                    .and_then(|v| v.get("text").and_then(|s| s.as_str()).map(String::from))
+                    .and_then(|v| {
+                        v.get("body")
+                            .or_else(|| v.get("text"))
+                            .and_then(|s| s.as_str())
+                            .map(String::from)
+                    })
                     .unwrap_or_default();
                 items.push(serde_json::json!({
                     "kind": "reply",
@@ -2821,17 +3104,22 @@ pub async fn api_notifications_handler(
         }
     }
 
-    // 4. Recent uploads from creators you subscribed to on PirateTube
+    // 4. Recent uploads from creators you subscribed to on PirateTube (newest-first dedup)
+    let mut sub_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut sub_creators: std::collections::HashSet<String> = std::collections::HashSet::new();
     for s in guard
         .vault
         .get_app_records("tube", "subscribe", 200)
         .unwrap_or_default()
     {
-        if to_hex(&s.author_pubkey) == my_pk_hex {
+        if to_hex(&s.author_pubkey) == my_pk_hex && sub_seen.insert(s.record_key.clone()) {
             let active = serde_json::from_str::<serde_json::Value>(&s.payload_json)
                 .ok()
-                .and_then(|v| v.get("active").and_then(|b| b.as_bool()))
+                .and_then(|v| {
+                    v.get("subscribed")
+                        .or_else(|| v.get("active"))
+                        .and_then(|b| b.as_bool())
+                })
                 .unwrap_or(true);
             if active {
                 sub_creators.insert(s.record_key);
@@ -2880,28 +3168,21 @@ pub async fn api_notifications_handler(
 pub async fn api_storage_stats_handler(
     State(state): State<Arc<Mutex<NodeState>>>,
 ) -> impl IntoResponse {
-    let (used_bytes, max_bytes, blocks_meta) = {
+    let (used_bytes, max_bytes, blocks_meta, (pinned_count, pinned_bytes, unpinned_count, unpinned_bytes)) = {
         let guard = state.lock().unwrap();
         let used = guard.vault.current_size().unwrap_or(0);
         let max_b = guard.vault.max_capacity_bytes();
         let metas = guard.vault.list_blocks_metadata(100).unwrap_or_default();
-        (used, max_b, metas)
+        let breakdown = guard
+            .vault
+            .get_storage_pin_breakdown()
+            .unwrap_or((0, 0, 0, 0));
+        (used, max_b, metas, breakdown)
     };
 
-    let mut pinned_count = 0usize;
-    let mut pinned_bytes = 0u64;
-    let mut unpinned_count = 0usize;
-    let mut unpinned_bytes = 0u64;
     let blocks: Vec<serde_json::Value> = blocks_meta
         .into_iter()
         .map(|m| {
-            if m.pinned {
-                pinned_count += 1;
-                pinned_bytes = pinned_bytes.saturating_add(m.size_bytes);
-            } else {
-                unpinned_count += 1;
-                unpinned_bytes = unpinned_bytes.saturating_add(m.size_bytes);
-            }
             serde_json::json!({
                 "cid": to_hex(&m.cid),
                 "size_bytes": m.size_bytes,
@@ -3071,24 +3352,26 @@ pub async fn storage_ui_handler() -> impl IntoResponse {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Vault Storage & Sneakernet • Pirate Radio</title>
+<title>Vault Storage &amp; Sneakernet • Pirate Radio</title>
+<link rel="stylesheet" href="/ui/theme.css">
+<script src="/ui/shell.js" defer></script>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #1e1f22; color: #dbdee1; margin: 0; padding: 24px 16px; }
-  .wrap { max-width: 960px; margin: 0 auto; }
+  body { font-family: var(--pr-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif); background: var(--pr-bg, #1e1f22); color: var(--pr-text, #dbdee1); margin: 0; }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
   .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 20px; }
-  .card { background: #2b2d31; border: 1px solid #3f4147; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
-  .btn { background: #5865f2; color: #fff; border: none; border-radius: 7px; padding: 8px 14px; font-weight: 700; cursor: pointer; font-size: 13px; text-decoration: none; display: inline-block; }
-  .btn.sec { background: #383a40; color: #f2f3f5; }
+  .card { background: var(--pr-surface, #2b2d31); border: 1px solid var(--pr-border, #3f4147); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  .btn { background: var(--pr-accent, #5865f2); color: #fff; border: none; border-radius: 7px; padding: 8px 14px; font-weight: 700; cursor: pointer; font-size: 13px; text-decoration: none; display: inline-block; }
+  .btn.sec { background: var(--pr-surface-2, #383a40); color: var(--pr-text-strong, #f2f3f5); }
   .btn.danger { background: rgba(242,63,67,0.2); border: 1px solid #f23f43; color: #ff9c9e; }
-  .bar-bg { height: 12px; background: #15171c; border-radius: 999px; overflow: hidden; margin: 10px 0; }
-  .bar-fill { height: 100%; background: linear-gradient(90deg, #23a55a, #5865f2); width: 0%; transition: width 0.3s; }
-  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 10px; border-bottom: 1px solid #35373c; font-size: 13px; flex-wrap: wrap; }
+  .bar-bg { height: 12px; background: var(--pr-input-bg, #15171c); border-radius: 999px; overflow: hidden; margin: 10px 0; }
+  .bar-fill { height: 100%; background: linear-gradient(90deg, #23a55a, var(--pr-accent, #5865f2)); width: 0%; transition: width 0.3s; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 9px 10px; border-bottom: 1px solid var(--pr-border, #35373c); font-size: 13px; flex-wrap: wrap; }
   .row:last-child { border-bottom: none; }
-  input { background: #1e1f22; border: 1px solid #3f4147; color: #fff; border-radius: 6px; padding: 7px 10px; font-size: 13px; }
-  code { font-family: ui-monospace, monospace; font-size: 12px; color: #a5b4fc; }
+  input { background: var(--pr-input-bg, #1e1f22); border: 1px solid var(--pr-border, #3f4147); color: var(--pr-text-strong, #fff); border-radius: 6px; padding: 7px 10px; font-size: 13px; }
+  code { font-family: ui-monospace, monospace; font-size: 12px; color: var(--pr-accent, #a5b4fc); }
 </style>
 </head>
-<body>
+<body data-pr-app="storage">
 <div class="wrap">
   <div class="top">
     <div>
@@ -3334,15 +3617,17 @@ pub async fn search_handler(
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Vault Search • Pirate Radio</title>
+    <link rel="stylesheet" href="/ui/theme.css">
+    <script src="/ui/shell.js" defer></script>
     <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #1e1f22; color: #dbdee1; padding: 2.5rem 1.5rem; margin: 0; }}
-        .container {{ max-width: 900px; margin: 0 auto; }}
-        .header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 2rem; border-bottom: 1px solid #313338; padding-bottom: 1rem; }}
-        h1 {{ color: #f2f3f5; font-size: 1.6rem; font-weight: 700; margin: 0; }}
-        .card {{ background: #2b2d31; border: 1px solid #3f4147; padding: 1.5rem; border-radius: 8px; margin-bottom: 1.5rem; }}
+        body {{ font-family: var(--pr-font, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif); background: var(--pr-bg, #1e1f22); color: var(--pr-text, #dbdee1); margin: 0; }}
+        .container {{ max-width: 900px; margin: 0 auto; padding: 1.8rem 1.25rem 2.5rem; }}
+        .header {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 2rem; border-bottom: 1px solid var(--pr-border, #313338); padding-bottom: 1rem; }}
+        h1 {{ color: var(--pr-text-strong, #f2f3f5); font-size: 1.6rem; font-weight: 700; margin: 0; }}
+        .card {{ background: var(--pr-surface, #2b2d31); border: 1px solid var(--pr-border, #3f4147); padding: 1.5rem; border-radius: 10px; margin-bottom: 1.5rem; }}
         .search-box {{ display: flex; gap: 8px; margin-bottom: 1.5rem; }}
-        .search-input {{ flex: 1; padding: 10px 14px; background: #1e1f22; border: 1px solid #3f4147; border-radius: 6px; color: #fff; font-size: 14px; outline: none; }}
-        .search-btn {{ background: #5865f2; color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-weight: 600; cursor: pointer; }}
+        .search-input {{ flex: 1; padding: 10px 14px; background: var(--pr-input-bg, #1e1f22); border: 1px solid var(--pr-border, #3f4147); border-radius: 6px; color: var(--pr-text-strong, #fff); font-size: 14px; outline: none; }}
+        .search-btn {{ background: var(--pr-accent, #5865f2); color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-weight: 600; cursor: pointer; }}
         .btn-link {{ background: #383a40; color: #f2f3f5; padding: 8px 16px; border-radius: 6px; text-decoration: none; font-size: 0.9rem; font-weight: 600; }}
     </style>
 </head>
@@ -3504,27 +3789,31 @@ pub async fn api_node_telemetry_handler(
         handle,
         is_linked,
         device_name,
-        peer_count,
+        peer_health,
         tcp_addr,
         public_addr,
         tx_frames,
         rx_frames,
+        tx_bytes,
+        rx_bytes,
         last_tx_ms,
         last_rx_ms,
         used_bytes,
         max_bytes,
         block_count,
         pns_count,
-        secondary_transports,
+        active_transports,
+        preferred_chunk_kb,
         uptime_secs,
         pending_pair_count,
+        voice_active_users,
     ) = {
-        let guard = state.lock().unwrap();
-        let (tx_f, rx_f, l_tx, l_rx) = guard
+        let mut guard = state.lock().unwrap();
+        let (tx_f, rx_f, tx_b, rx_b, l_tx, l_rx) = guard
             .transport
             .as_ref()
             .map(|t| t.traffic_counters())
-            .unwrap_or((0, 0, 0, 0));
+            .unwrap_or((0, 0, 0, 0, 0, 0));
         let tcp_a = guard
             .transport
             .as_ref()
@@ -3544,6 +3833,14 @@ pub async fn api_node_telemetry_handler(
         } else {
             0
         };
+        let peer_health = guard.dht.peer_health_snapshot();
+        let descs = guard.transport_hub.list_descriptors();
+        let chunk_kb = crate::net::preferred_chunk_size(&guard) / 1024;
+        let voice_users: usize = guard
+            .active_voice_rooms()
+            .values()
+            .map(|v| v.len())
+            .sum();
         (
             guard.signed_in,
             guard.anonymous_mode,
@@ -3551,20 +3848,24 @@ pub async fn api_node_telemetry_handler(
             guard.handle.clone(),
             guard.is_linked_device(),
             guard.linked_binding.as_ref().map(|b| b.device_name.clone()),
-            guard.dht.peer_count(),
+            peer_health,
             tcp_a,
             guard.public_addr.clone(),
             tx_f,
             rx_f,
+            tx_b,
+            rx_b,
             l_tx,
             l_rx,
             st.vault_size_bytes,
             max_b,
             st.block_count,
             st.pns_claim_count,
-            guard.transport_hub.list_descriptors().len(),
+            descs,
+            chunk_kb,
             now_secs.saturating_sub(guard.started_at),
             pending_pairs,
+            voice_users,
         )
     };
 
@@ -3579,6 +3880,89 @@ pub async fn api_node_telemetry_handler(
         .or_else(|| lan_ip.map(|ip| format!("{}:{}", ip, tcp_port)))
         .unwrap_or_else(|| format!("127.0.0.1:{}", tcp_port));
 
+    let raw_public_nodes = crate::net::load_public_nodes();
+    let connected_addrs_norm: Vec<String> = peer_health
+        .iter()
+        .map(|p| p.address.to_string().trim_start_matches("tcp://").to_string())
+        .collect();
+
+    let public_pool: Vec<serde_json::Value> = raw_public_nodes
+        .iter()
+        .map(|n| {
+            let norm = n.public_addr.trim().trim_start_matches("tcp://").to_string();
+            let is_connected = connected_addrs_norm.iter().any(|a| a == &norm);
+            serde_json::json!({
+                "handle": n.handle,
+                "public_addr": norm,
+                "is_gateway": n.is_gateway,
+                "spaces_count": n.spaces.len(),
+                "last_seen": n.last_seen,
+                "connected": is_connected,
+            })
+        })
+        .collect();
+
+    let public_addr_set: std::collections::HashSet<String> = raw_public_nodes
+        .iter()
+        .map(|n| n.public_addr.trim().trim_start_matches("tcp://").to_string())
+        .collect();
+
+    let connected_peers: Vec<serde_json::Value> = peer_health
+        .iter()
+        .map(|p| {
+            let clean = p.address.to_string().trim_start_matches("tcp://").to_string();
+            serde_json::json!({
+                "addr": clean,
+                "score": p.score,
+                "fail_count": p.fail_count,
+                "last_seen": p.last_seen,
+                "is_public_relay": public_addr_set.contains(&clean),
+            })
+        })
+        .collect();
+
+    // Never show raw `0.0.0.0:9001` as the mesh endpoint — display the actual connected pool server
+    // or active peer, falling back to our own public address or LAN IP when searching.
+    let active_pool_server = raw_public_nodes
+        .iter()
+        .map(|n| n.public_addr.trim().trim_start_matches("tcp://").to_string())
+        .find(|addr| connected_addrs_norm.iter().any(|c| c == addr));
+    let mesh_endpoint = if let Some(ref srv) = active_pool_server {
+        srv.clone()
+    } else if let Some(ref pa) = public_addr {
+        pa.trim().trim_start_matches("tcp://").to_string()
+    } else if let Some(first_peer) = connected_addrs_norm.first() {
+        first_peer.clone()
+    } else if let Some(first_pool) = raw_public_nodes.first() {
+        format!(
+            "{} (connecting...)",
+            first_pool.public_addr.trim().trim_start_matches("tcp://")
+        )
+    } else {
+        format!("{} (LAN / Searching)", invite_addr)
+    };
+
+    let peer_count = peer_health.len();
+    let health_score: u32 = if peer_health.is_empty() {
+        if !active_transports.is_empty() {
+            60
+        } else {
+            0
+        }
+    } else {
+        let sum: i32 = peer_health.iter().map(|p| p.score.clamp(0, 100)).sum();
+        (sum as u32) / (peer_health.len() as u32)
+    };
+    let health_status = if peer_count == 0 && active_transports.is_empty() {
+        "SEARCHING"
+    } else if health_score >= 75 {
+        "EXCELLENT"
+    } else if health_score >= 45 {
+        "GOOD"
+    } else {
+        "DEGRADED"
+    };
+
     Json(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "signed_in": signed_in,
@@ -3589,18 +3973,28 @@ pub async fn api_node_telemetry_handler(
         "device_name": device_name,
         "peer_count": peer_count,
         "tcp_addr": tcp_addr,
+        "mesh_endpoint": mesh_endpoint,
         "invite_addr": invite_addr,
         "tx_frames": tx_frames,
         "rx_frames": rx_frames,
+        "tx_bytes": tx_bytes,
+        "rx_bytes": rx_bytes,
         "tx_active": now_ms.saturating_sub(last_tx_ms) < 1200,
         "rx_active": now_ms.saturating_sub(last_rx_ms) < 1200,
+        "health_score": health_score,
+        "health_status": health_status,
+        "connected_peers": connected_peers,
+        "public_pool": public_pool,
+        "active_transports": active_transports,
+        "preferred_chunk_kb": preferred_chunk_kb,
         "vault_used_bytes": used_bytes,
         "vault_max_bytes": max_bytes,
         "block_count": block_count,
         "pns_claim_count": pns_count,
-        "secondary_transports": secondary_transports,
+        "secondary_transports": active_transports.len(),
         "uptime_secs": uptime_secs,
         "pending_pair_requests": pending_pair_count,
+        "voice_active_users": voice_active_users,
     }))
 }
 
@@ -3630,6 +4024,17 @@ pub async fn api_transports_list_handler(
         (addr, guard.dht.peer_count(), guard.transport_hub.list_descriptors())
     };
 
+    let acoustic_meta = {
+        let guard = state.lock().unwrap();
+        guard.acoustic_adapter.as_ref().map(|a| {
+            serde_json::json!({
+                "active": true,
+                "baud": a.baud().baud_rate(),
+                "route": a.route().describe(),
+            })
+        })
+    };
+
     let mut transports = vec![
         serde_json::json!({
             "id": "tcp_prx1",
@@ -3638,16 +4043,9 @@ pub async fn api_transports_list_handler(
             "bandwidth": "high",
             "mtu": 67108864,
             "active": true,
+            "encrypted": true,
+            "detachable": false,
             "detail": format!("{} active mesh peer(s)", peer_count),
-        }),
-        serde_json::json!({
-            "id": "acoustic_bell202",
-            "kind": "Acoustic / POTS Voice-Modem (Bell 202 AFSK 1200/300 baud)",
-            "target": "audio://bell202-afsk",
-            "bandwidth": "low",
-            "mtu": 180,
-            "active": true,
-            "detail": "Pure-Rust 1200 Hz / 2200 Hz software modem ready (WAV / Browser Mic & Speaker)",
         }),
         serde_json::json!({
             "id": "sneakernet_usb",
@@ -3656,6 +4054,8 @@ pub async fn api_transports_list_handler(
             "bandwidth": "high",
             "mtu": 67108864,
             "active": true,
+            "encrypted": true,
+            "detachable": false,
             "detail": "USB / SD card offline store-and-forward replication",
         }),
     ];
@@ -3668,14 +4068,336 @@ pub async fn api_transports_list_handler(
             "bandwidth": desc.bandwidth,
             "mtu": desc.mtu,
             "active": desc.active,
-            "detail": "PRLP deflate-compressed slow-link transport",
+            "encrypted": desc.encrypted,
+            "detachable": true,
+            "detail": "PRLP-v2 AEAD-encrypted transport (zero plaintext on wire)",
         }));
     }
 
     Json(serde_json::json!({
         "count": transports.len(),
         "transports": transports,
+        "acoustic": acoustic_meta.unwrap_or_else(|| serde_json::json!({
+            "active": false,
+            "baud": 1200,
+            "route": "inactive",
+        })),
     }))
+}
+
+pub async fn api_transports_detach_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+    Json(body): Json<DetachTransportBody>,
+) -> impl IntoResponse {
+    let id = body.id.trim().to_string();
+    let (hub, removed_acoustic) = {
+        let mut guard = state.lock().unwrap();
+        let rem_ac = if id == "acoustic_bell202" {
+            guard.acoustic_adapter.take().is_some()
+        } else {
+            false
+        };
+        (Arc::clone(&guard.transport_hub), rem_ac)
+    };
+    let removed = hub.unregister(&id) || removed_acoustic;
+    if removed {
+        Json(serde_json::json!({ "success": true, "id": id })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "success": false, "error": format!("Transport '{}' not active", id) })),
+        )
+            .into_response()
+    }
+}
+
+pub async fn api_transports_audio_sinks_handler() -> impl IntoResponse {
+    let sinks = tokio::task::spawn_blocking(pirate_transport::list_system_audio_sinks)
+        .await
+        .unwrap_or_default();
+    Json(serde_json::json!({
+        "sinks": sinks,
+    }))
+}
+
+pub async fn api_transports_acoustic_activate_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+    Json(body): Json<AcousticActivateBody>,
+) -> impl IntoResponse {
+    let baud = pirate_transport::AcousticBaud::from_u32(body.baud.unwrap_or(1200));
+    let route = pirate_transport::AcousticOutputRoute::from_parts(
+        body.route.as_deref().unwrap_or("system_audio"),
+        body.target.as_deref(),
+    );
+    let route_desc = route.describe();
+    let adapter = Arc::new(pirate_transport::AcousticTransportAdapter::new(
+        baud,
+        route,
+        body.passphrase.as_deref(),
+    ));
+    let hub = {
+        let mut guard = state.lock().unwrap();
+        guard.acoustic_adapter = Some(Arc::clone(&adapter));
+        Arc::clone(&guard.transport_hub)
+    };
+    hub.register(
+        "acoustic_bell202",
+        format!("Bell 202 Voice-Modem ({} baud AFSK)", baud.baud_rate()),
+        route_desc.clone(),
+        pirate_transport::BandwidthClass::LowBandwidth,
+        180,
+        pirate_transport::PeerAddress::Serial(format!("audio://{}", route_desc)),
+        adapter,
+    )
+    .await;
+
+    Json(serde_json::json!({
+        "success": true,
+        "id": "acoustic_bell202",
+        "baud": baud.baud_rate(),
+        "route": route_desc,
+        "encrypted": true,
+        "detail": "Live AEAD-encrypted Bell 202 AFSK voice-modem activated.",
+    }))
+}
+
+pub async fn api_transports_acoustic_deactivate_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+) -> impl IntoResponse {
+    let hub = {
+        let mut guard = state.lock().unwrap();
+        guard.acoustic_adapter = None;
+        Arc::clone(&guard.transport_hub)
+    };
+    let _ = hub.unregister("acoustic_bell202");
+    Json(serde_json::json!({
+        "success": true,
+        "active": false,
+    }))
+}
+
+pub async fn api_transports_acoustic_test_burst_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+    Json(body): Json<AcousticTestBurstBody>,
+) -> Response {
+    let text = body
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Pirate Radio Bell 202 AEAD Voice-Modem Test Burst")
+        .to_string();
+    let (msg, existing_adapter) = {
+        let guard = state.lock().unwrap();
+        let m = pirate_block::ChannelMessage::new(
+            "general".to_string(),
+            guard.handle.clone(),
+            text.clone(),
+            crate::devices::now_unix_secs(),
+            None,
+            &guard.identity.signing_key,
+        );
+        (m, guard.acoustic_adapter.clone())
+    };
+    let event = TransportEvent::ChannelMessageAnnounce { message: msg };
+
+    let adapter = if let Some(a) = existing_adapter {
+        a
+    } else {
+        let baud = pirate_transport::AcousticBaud::from_u32(body.baud.unwrap_or(1200));
+        let route = pirate_transport::AcousticOutputRoute::from_parts(
+            body.route.as_deref().unwrap_or("system_audio"),
+            body.target.as_deref(),
+        );
+        Arc::new(pirate_transport::AcousticTransportAdapter::new(
+            baud, route, None,
+        ))
+    };
+
+    let burst = match adapter.transmit_event(&event) {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "success": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+
+    let mut loopback_verified = false;
+    let mut loopback_summary = String::new();
+    if body.loopback.unwrap_or(false) {
+        if let Ok((decoded, det_baud)) =
+            pirate_transport::decode_wav_to_events_with_key(&burst.wav_bytes, adapter.link_key())
+        {
+            if let Some(TransportEvent::ChannelMessageAnnounce { message }) = decoded.first() {
+                if message.verify().is_ok() && message.content == text {
+                    loopback_verified = true;
+                    loopback_summary = format!(
+                        "Verified @ {} baud ({} PRLP AEAD chunk(s), {:.2}s audio) — zero plaintext on wire!",
+                        det_baud.baud_rate(),
+                        burst.chunks,
+                        burst.duration_secs
+                    );
+                }
+            }
+        }
+    }
+
+    let wav_b64 = encode_base64_standard(&burst.wav_bytes);
+    Json(serde_json::json!({
+        "success": true,
+        "seq": burst.seq,
+        "baud": burst.baud,
+        "chunks": burst.chunks,
+        "duration_secs": (burst.duration_secs * 100.0).round() / 100.0,
+        "route": burst.route,
+        "encrypted": true,
+        "loopback_verified": loopback_verified,
+        "loopback_summary": loopback_summary,
+        "wav_base64": wav_b64,
+    }))
+    .into_response()
+}
+
+pub async fn api_transports_acoustic_tx_poll_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let after = q
+        .get("after")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let adapter = {
+        let guard = state.lock().unwrap();
+        guard.acoustic_adapter.clone()
+    };
+    let Some(adapter) = adapter else {
+        return Json(serde_json::json!({
+            "active": false,
+            "bursts": [],
+        }));
+    };
+    let bursts: Vec<serde_json::Value> = adapter
+        .poll_tx_bursts(after)
+        .into_iter()
+        .map(|b| {
+            serde_json::json!({
+                "seq": b.seq,
+                "baud": b.baud,
+                "chunks": b.chunks,
+                "duration_secs": (b.duration_secs * 100.0).round() / 100.0,
+                "route": b.route,
+                "created_ms": b.created_ms,
+                "wav_base64": encode_base64_standard(&b.wav_bytes),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({
+        "active": true,
+        "baud": adapter.baud().baud_rate(),
+        "route": adapter.route().describe(),
+        "bursts": bursts,
+    }))
+}
+
+pub async fn api_transports_bluetooth_scan_handler(
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> impl IntoResponse {
+    let active = matches!(
+        q.get("active").map(String::as_str),
+        Some("1") | Some("true") | Some("yes")
+    );
+    let res = tokio::task::spawn_blocking(move || pirate_transport::scan_bluetooth_devices(active))
+        .await
+        .unwrap_or_else(|_| pirate_transport::BluetoothScanResult {
+            available: false,
+            adapter_summary: "Bluetooth scan interrupted".to_string(),
+            devices: Vec::new(),
+            serial_ports: Vec::new(),
+            hint: "Retry scan.".to_string(),
+        });
+    Json(res)
+}
+
+pub async fn api_transports_bluetooth_engage_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+    Json(body): Json<BluetoothEngageBody>,
+) -> impl IntoResponse {
+    let addr = body.address.clone();
+    let port_hint = body.serial_port.clone();
+    let ch = body.channel.unwrap_or(1).max(1);
+    let resolved = tokio::task::spawn_blocking(move || {
+        pirate_transport::resolve_bluetooth_serial_port(
+            addr.as_deref(),
+            port_hint.as_deref(),
+            ch,
+        )
+    })
+    .await
+    .unwrap_or_else(|_| Err("Bluetooth engagement task failed".to_string()));
+
+    let serial_path = match resolved {
+        Ok(p) => p,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "success": false, "error": msg })),
+            )
+                .into_response();
+        }
+    };
+
+    let mtu = body.mtu.unwrap_or(512).clamp(64, 4096);
+    match pirate_transport::KissTransportAdapter::open_serial_device(&serial_path, mtu) {
+        Ok(adapter) => {
+            let actual_mtu = adapter.mtu();
+            let friendly = body
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|n| format!("{} ({})", n, serial_path))
+                .unwrap_or_else(|| serial_path.clone());
+            let id = format!(
+                "bluetooth_{}",
+                crate::devices::now_unix_secs() % 100_000
+            );
+            let hub = {
+                let guard = state.lock().unwrap();
+                Arc::clone(&guard.transport_hub)
+            };
+            hub.register(
+                id.clone(),
+                "Bluetooth RFCOMM (AEAD KISS)",
+                friendly.clone(),
+                pirate_transport::BandwidthClass::LowBandwidth,
+                actual_mtu,
+                pirate_transport::PeerAddress::Bluetooth(serial_path.clone()),
+                Arc::new(adapter),
+            )
+            .await;
+            Json(serde_json::json!({
+                "success": true,
+                "id": id,
+                "kind": "Bluetooth RFCOMM (AEAD KISS)",
+                "target": friendly,
+                "serial_port": serial_path,
+                "mtu": actual_mtu,
+                "encrypted": true,
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({
+                "success": false,
+                "error": format!("Resolved {}, but failed to open serial port: {}", serial_path, e),
+            })),
+        )
+            .into_response(),
+    }
 }
 
 pub async fn api_transports_attach_handler(
@@ -3702,16 +4424,22 @@ pub async fn api_transports_attach_handler(
         crate::devices::now_unix_secs() % 100_000
     );
 
+    let bw_class = match body.bandwidth.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
+        Some("high") => pirate_transport::BandwidthClass::HighBandwidth,
+        _ => pirate_transport::BandwidthClass::LowBandwidth,
+    };
+
     match kind_norm.as_str() {
         "kiss" | "lora" | "rnode" | "reticulum" | "serial" | "bluetooth" => {
+            let mtu = body.mtu.unwrap_or(220).clamp(64, 4096);
             let res = if target.starts_with('/') || target.to_uppercase().starts_with("COM") {
-                pirate_transport::KissTransportAdapter::open_serial_device(&target, 220)
+                pirate_transport::KissTransportAdapter::open_serial_device(&target, mtu)
             } else {
                 let clean = target
                     .trim_start_matches("tcp://")
                     .trim_start_matches("rns://")
                     .trim_start_matches("kiss://");
-                pirate_transport::KissTransportAdapter::connect_tcp(clean, 220).await
+                pirate_transport::KissTransportAdapter::connect_tcp(clean, mtu).await
             };
             match res {
                 Ok(adapter) => {
@@ -3725,18 +4453,18 @@ pub async fn api_transports_attach_handler(
                     } else {
                         pirate_transport::PeerAddress::Reticulum(target.clone())
                     };
-                    let mtu = adapter.mtu();
+                    let actual_mtu = adapter.mtu();
                     hub.register(
                         id.clone(),
                         label,
                         target.clone(),
-                        pirate_transport::BandwidthClass::LowBandwidth,
-                        mtu,
+                        bw_class,
+                        actual_mtu,
                         peer,
                         Arc::new(adapter),
                     )
                     .await;
-                    Json(serde_json::json!({ "success": true, "id": id, "kind": label, "target": target }))
+                    Json(serde_json::json!({ "success": true, "id": id, "kind": label, "target": target, "mtu": actual_mtu }))
                         .into_response()
                 }
                 Err(e) => (
@@ -3790,21 +4518,22 @@ pub async fn api_transports_attach_handler(
                     .into_response();
             };
             let clean = target.trim_start_matches("modem://");
-            match pirate_transport::KissTransportAdapter::connect_hayes_tcp(clean, mode, 256).await
+            let mtu = body.mtu.unwrap_or(256).clamp(64, 1500);
+            match pirate_transport::KissTransportAdapter::connect_hayes_tcp(clean, mode, mtu).await
             {
                 Ok(adapter) => {
-                    let mtu = adapter.mtu();
+                    let actual_mtu = adapter.mtu();
                     hub.register(
                         id.clone(),
                         "Hayes AT POTS Dial-Up Modem",
                         clean.to_string(),
-                        pirate_transport::BandwidthClass::LowBandwidth,
-                        mtu,
+                        bw_class,
+                        actual_mtu,
                         pirate_transport::PeerAddress::Serial(clean.to_string()),
                         Arc::new(adapter),
                     )
                     .await;
-                    Json(serde_json::json!({ "success": true, "id": id, "kind": "Hayes AT POTS Dial-Up Modem", "target": clean }))
+                    Json(serde_json::json!({ "success": true, "id": id, "kind": "Hayes AT POTS Dial-Up Modem", "target": clean, "mtu": actual_mtu }))
                         .into_response()
                 }
                 Err(e) => (
@@ -3814,27 +4543,30 @@ pub async fn api_transports_attach_handler(
                     .into_response(),
             }
         }
-        "pipe" => match pirate_transport::PipeTransportAdapter::spawn(&target, 256) {
-            Ok(adapter) => {
-                hub.register(
-                    id.clone(),
-                    "External Pipe Plugin (KISS/PRLP)",
-                    target.clone(),
-                    pirate_transport::BandwidthClass::LowBandwidth,
-                    256,
-                    pirate_transport::PeerAddress::Physical(target.clone()),
-                    Arc::new(adapter),
+        "pipe" => {
+            let mtu = body.mtu.unwrap_or(256).clamp(64, 4096);
+            match pirate_transport::PipeTransportAdapter::spawn(&target, mtu) {
+                Ok(adapter) => {
+                    hub.register(
+                        id.clone(),
+                        "External Pipe Plugin (KISS/PRLP)",
+                        target.clone(),
+                        bw_class,
+                        mtu,
+                        pirate_transport::PeerAddress::Physical(target.clone()),
+                        Arc::new(adapter),
+                    )
+                    .await;
+                    Json(serde_json::json!({ "success": true, "id": id, "kind": "External Pipe Plugin", "target": target, "mtu": mtu }))
+                        .into_response()
+                }
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "success": false, "error": e.to_string() })),
                 )
-                .await;
-                Json(serde_json::json!({ "success": true, "id": id, "kind": "External Pipe Plugin", "target": target }))
-                    .into_response()
+                    .into_response(),
             }
-            Err(e) => (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "success": false, "error": e.to_string() })),
-            )
-                .into_response(),
-        },
+        }
         _ => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
@@ -3884,7 +4616,19 @@ pub async fn api_transports_acoustic_encode_handler(
     };
 
     let event = TransportEvent::ChannelMessageAnnounce { message: msg };
-    match pirate_transport::encode_event_to_wav(&event, baud) {
+    let active_acoustic = {
+        let guard = state.lock().unwrap();
+        guard.acoustic_adapter.clone()
+    };
+    let encoded_res = if let Some(ref adapter) = active_acoustic {
+        // Also dispatch through the live voice-modem's active audio output route (speakers/pipe/loopback)!
+        adapter
+            .transmit_event(&event)
+            .map(|b| (b.wav_bytes, b.chunks, b.duration_secs))
+    } else {
+        pirate_transport::encode_event_to_wav(&event, baud)
+    };
+    match encoded_res {
         Ok((wav_bytes, chunks, duration_secs)) => Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "audio/wav")
@@ -3905,7 +4649,17 @@ pub async fn ingest_acoustic_wav_bytes(
     state: &Arc<Mutex<NodeState>>,
     wav_bytes: &[u8],
 ) -> Response {
-    let (events, detected_baud) = match pirate_transport::decode_wav_to_events(wav_bytes) {
+    let active_key = {
+        let guard = state.lock().unwrap();
+        guard.acoustic_adapter.as_ref().map(|a| *a.link_key())
+    };
+    let decode_res = if let Some(key) = active_key {
+        pirate_transport::decode_wav_to_events_with_key(wav_bytes, &key)
+            .or_else(|_| pirate_transport::decode_wav_to_events(wav_bytes))
+    } else {
+        pirate_transport::decode_wav_to_events(wav_bytes)
+    };
+    let (events, detected_baud) = match decode_res {
         Ok(res) => res,
         Err(e) => {
             return (
@@ -3993,6 +4747,7 @@ pub async fn api_transports_acoustic_decode_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pirate_block::Block;
 
     #[test]
     fn test_sanitize_fts_query() {
@@ -4028,6 +4783,12 @@ mod tests {
         );
         assert_eq!(detect_mime(b"\x00\x00\x00 ftypisom"), "video/mp4");
         assert_eq!(detect_mime(b"\x1a\x45\xdf\xa3"), "video/webm");
+        assert_eq!(detect_mime(b"RIFF\x24\x00\x00\x00WAVEfmt "), "audio/wav");
+        assert_eq!(detect_mime(b"fLaC\x00\x00\x00\x22"), "audio/flac");
+        assert_eq!(detect_mime(b"\x00\x00\x00\x1cftypM4A "), "audio/mp4");
+        assert_eq!(detect_mime(b"\x00\x00\x00\x1cftypavif"), "image/avif");
+        assert_eq!(detect_mime(b"\xff\xf3\x90\x00"), "audio/mpeg");
+        assert_eq!(detect_mime(b"%PDF-1.7"), "application/pdf");
     }
 
     #[test]
@@ -4637,5 +5398,174 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].author_handle, "radio_tx");
         assert_eq!(msgs[0].content, "Hello over POTS voice line!");
+    }
+
+    #[tokio::test]
+    async fn test_telemetry_reports_public_pool_health_and_never_zero_mesh_endpoint() {
+        let vault = pirate_storage::SqliteVault::new(pirate_storage::VaultConfig {
+            max_capacity_bytes: 32 * 1024 * 1024,
+            db_path: ":memory:".to_string(),
+        })
+        .unwrap();
+        let id = pirate_identity::SecureIdentity::generate().unwrap();
+        let nid = to_hex(&id.signing_key.verifying_key().to_bytes());
+        let mut ns = NodeState::new(vault, nid, id, "telemetry_tester".to_string());
+
+        // Bind a real TCP transport on 0.0.0.0:0 so tcp_addr is literally "0.0.0.0:<port>"
+        let tcp = pirate_transport::tcp::TcpTransportAdapter::bind("0.0.0.0:0")
+            .await
+            .unwrap();
+        ns.transport = Some(Arc::new(tcp));
+        // Add a connected peer representing the active public pool server
+        ns.dht.add_peer(pirate_transport::PeerAddress::Tcp(
+            "157.245.173.170:9001".parse().unwrap(),
+        ));
+        let state = Arc::new(Mutex::new(ns));
+
+        let resp = api_node_telemetry_handler(State(state))
+            .await
+            .into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let val: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+
+        let tcp_addr = val["tcp_addr"].as_str().unwrap_or("");
+        assert!(tcp_addr.starts_with("0.0.0.0:"));
+        let mesh_ep = val["mesh_endpoint"].as_str().unwrap_or("");
+        assert!(
+            !mesh_ep.contains("0.0.0.0"),
+            "mesh_endpoint must never display 0.0.0.0, got: {}",
+            mesh_ep
+        );
+        assert_eq!(mesh_ep, "157.245.173.170:9001");
+        assert!(val["tx_bytes"].is_u64());
+        assert!(val["rx_bytes"].is_u64());
+        assert!(val["health_score"].as_u64().unwrap_or(0) > 0);
+        assert_eq!(val["health_status"].as_str().unwrap_or(""), "GOOD");
+        assert_eq!(val["preferred_chunk_kb"], 512);
+        assert_eq!(val["peer_count"], 1);
+        assert!(val["public_pool"].is_array());
+        assert_eq!(val["connected_peers"].as_array().unwrap().len(), 1);
+        assert!(val["active_transports"].is_array());
+    }
+
+    #[tokio::test]
+    async fn test_live_acoustic_voice_modem_routing_file_pipe_and_bluetooth_apis() {
+        let vault = pirate_storage::SqliteVault::new(pirate_storage::VaultConfig {
+            max_capacity_bytes: 32 * 1024 * 1024,
+            db_path: ":memory:".to_string(),
+        })
+        .unwrap();
+        let id = pirate_identity::SecureIdentity::generate().unwrap();
+        let nid = to_hex(&id.signing_key.verifying_key().to_bytes());
+        let state = Arc::new(Mutex::new(NodeState::new(
+            vault,
+            nid,
+            id,
+            "voice_modem_op".to_string(),
+        )));
+
+        let tmp_wav = std::env::temp_dir().join(format!(
+            "pirate_voice_pipe_test_{}.wav",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_wav);
+
+        // 1. Activate live Bell 202 voice-modem routed to file_pipe with custom passphrase
+        let act_resp = api_transports_acoustic_activate_handler(
+            State(Arc::clone(&state)),
+            Json(AcousticActivateBody {
+                baud: Some(1200),
+                route: Some("file_pipe".to_string()),
+                target: Some(tmp_wav.display().to_string()),
+                passphrase: Some("crew-voice-net".to_string()),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(act_resp.status(), StatusCode::OK);
+
+        // 2. Send encrypted test burst with loopback verification -> writes real WAV file & verifies zero plaintext
+        let burst_resp = api_transports_acoustic_test_burst_handler(
+            State(Arc::clone(&state)),
+            Json(AcousticTestBurstBody {
+                text: Some("ZERO_PLAINTEXT_VOICE_TEST_777".to_string()),
+                baud: Some(1200),
+                route: None,
+                target: None,
+                loopback: Some(true),
+            }),
+        )
+        .await;
+        assert_eq!(burst_resp.status(), StatusCode::OK);
+        let burst_val: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(burst_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(burst_val["success"], true);
+        assert_eq!(burst_val["encrypted"], true);
+        assert_eq!(burst_val["loopback_verified"], true);
+
+        // Wait briefly for file_pipe background writer thread, then verify WAV on disk decodes cleanly
+        for _ in 0..30 {
+            if tmp_wav.exists() && std::fs::metadata(&tmp_wav).map(|m| m.len() > 100).unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let disk_wav = std::fs::read(&tmp_wav).expect("file_pipe should write playable WAV");
+        assert!(disk_wav.starts_with(b"RIFF"));
+        assert!(
+            !disk_wav
+                .windows(b"ZERO_PLAINTEXT_VOICE_TEST_777".len())
+                .any(|w| w == b"ZERO_PLAINTEXT_VOICE_TEST_777"),
+            "WAV audio file must never contain plaintext!"
+        );
+        // Must decode cleanly via node's active voice-modem passphrase
+        let dec_resp = ingest_acoustic_wav_bytes(&state, &disk_wav).await;
+        assert_eq!(dec_resp.status(), StatusCode::OK);
+        let _ = std::fs::remove_file(&tmp_wav);
+
+        // 3. Verify tx-poll returns queued burst for Browser WebAudio playback
+        let poll_resp = api_transports_acoustic_tx_poll_handler(
+            State(Arc::clone(&state)),
+            Query(std::collections::HashMap::new()),
+        )
+        .await
+        .into_response();
+        let poll_val: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(poll_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(poll_val["active"], true);
+        assert!(!poll_val["bursts"].as_array().unwrap().is_empty());
+
+        // 4. Verify audio sinks & Bluetooth scan APIs respond cleanly
+        let sinks_resp = api_transports_audio_sinks_handler().await.into_response();
+        assert_eq!(sinks_resp.status(), StatusCode::OK);
+        let bt_resp = api_transports_bluetooth_scan_handler(Query(std::collections::HashMap::new()))
+            .await
+            .into_response();
+        assert_eq!(bt_resp.status(), StatusCode::OK);
+
+        // 5. Detach acoustic link cleanly
+        let det_resp = api_transports_detach_handler(
+            State(Arc::clone(&state)),
+            Json(DetachTransportBody {
+                id: "acoustic_bell202".to_string(),
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(det_resp.status(), StatusCode::OK);
+        assert!(state.lock().unwrap().acoustic_adapter.is_none());
     }
 }

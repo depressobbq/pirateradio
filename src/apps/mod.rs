@@ -6,6 +6,7 @@
 pub mod cove;
 pub mod curation;
 pub mod forge;
+pub mod inbox;
 pub mod live;
 pub mod paste;
 pub mod plank;
@@ -45,6 +46,14 @@ pub fn catalog() -> Vec<SystemApp> {
             tagline: "Encrypted P2P servers, text channels, WebRTC voice/video & DMs",
             icon: "💬",
             route: "/spaces",
+            category: "Communication",
+        },
+        SystemApp {
+            id: "inbox",
+            name: "Unified Inbox & Mail",
+            tagline: "One sovereign inbox for all platforms + E2EE <handle>@pirate.radio mail",
+            icon: "📬",
+            route: "/inbox",
             category: "Communication",
         },
         SystemApp {
@@ -157,6 +166,7 @@ pub fn router() -> Router<Arc<Mutex<NodeState>>> {
     Router::new()
         .route("/api/apps", get(api_apps_catalog_handler))
         .merge(spaces::router())
+        .merge(inbox::router())
         .merge(plank::router())
         .merge(tortuga::router())
         .merge(forge::router())
@@ -237,12 +247,14 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        // 1. Verify every app UI & catalog endpoint renders 200 OK with interpolated identity
-        let ui_routes = [
+        // 1. Verify every app UI, unified shell/theme, inbox & catalog endpoint renders 200 OK
+        let html_routes = [
             "/",
             "/portal",
             "/spaces",
-            "/api/apps",
+            "/inbox",
+            "/storage",
+            "/search",
             "/apps/forge",
             "/apps/tube",
             "/apps/live",
@@ -253,11 +265,8 @@ mod tests {
             "/apps/sound",
             "/apps/paste",
             "/apps/curation",
-            "/api/curation/prefs",
-            "/api/bridge/status",
-            "/api/network/peers",
         ];
-        for route in ui_routes {
+        for route in html_routes {
             let (status, body) = http_req(addr, "GET", route, None).await;
             assert_eq!(status, 200, "GET {} failed with status {}", route, status);
             assert!(
@@ -265,7 +274,39 @@ mod tests {
                 "GET {} leaked unreplaced __PIRATE_HANDLE__ placeholder",
                 route
             );
+            assert!(
+                body.contains("/ui/theme.css") && body.contains("/ui/shell.js"),
+                "GET {} must include unified theme.css and shell.js",
+                route
+            );
         }
+        let api_routes = [
+            "/ui/theme.css",
+            "/ui/shell.js",
+            "/api/theme",
+            "/api/apps",
+            "/api/inbox",
+            "/api/inbox/summary",
+            "/api/curation/prefs",
+            "/api/bridge/status",
+            "/api/network/peers",
+        ];
+        for route in api_routes {
+            let (status, _) = http_req(addr, "GET", route, None).await;
+            assert_eq!(status, 200, "GET {} failed with status {}", route, status);
+        }
+        // Verify theme persistence POST + GET roundtrip
+        let (th_post_status, _) = http_req(
+            addr,
+            "POST",
+            "/api/theme",
+            Some(r#"{"preset":"cyber","bg_mode":"preset","bg_preset":"aurora","scanlines":true}"#),
+        )
+        .await;
+        assert_eq!(th_post_status, 200);
+        let (th_get_status, th_body) = http_req(addr, "GET", "/api/theme", None).await;
+        assert_eq!(th_get_status, 200);
+        assert!(th_body.contains("\"cyber\"") && th_body.contains("\"customized\":true"));
 
         // 2. Spawn 12 concurrent workers performing mixed writes & reads across apps
         let mut workers = Vec::new();

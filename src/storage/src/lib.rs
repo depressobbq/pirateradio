@@ -191,6 +191,19 @@ impl SqliteVault {
         vault.init_emoji_and_gif_tables()?;
         vault.init_app_records_table()?;
 
+        // Performance indexes covering hot P2P sync, DM, moderation, and profile lookup queries
+        let _ = vault.conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_blocks_size ON blocks(size_bytes DESC);
+             CREATE INDEX IF NOT EXISTS idx_pns_pubkey ON pns_claims(pubkey);
+             CREATE INDEX IF NOT EXISTS idx_msg_author_pk ON channel_messages(author_pubkey);
+             CREATE INDEX IF NOT EXISTS idx_space_channels_pos ON space_channels(space_id, position ASC);
+             CREATE INDEX IF NOT EXISTS idx_mod_channel_type ON moderation_actions(channel, action_type);
+             CREATE INDEX IF NOT EXISTS idx_dm_to_from_ts ON direct_messages(to_pubkey, from_pubkey, timestamp);
+             CREATE INDEX IF NOT EXISTS idx_dm_timestamp ON direct_messages(timestamp);
+             CREATE INDEX IF NOT EXISTS idx_app_records_author ON app_records(author_pubkey);
+             CREATE INDEX IF NOT EXISTS idx_offline_mailbox_exp ON offline_mailbox(expires_at);",
+        );
+
         Ok(vault)
     }
 
@@ -318,10 +331,111 @@ impl SqliteVault {
         Ok(results)
     }
 
-    /// Retrieve all PNS claims owned by a specific Ed25519 public key (multi-domain ownership)
+    /// Fast O(1) count of stored blocks without reading raw blob bytes into RAM.
+    pub fn count_blocks(&self) -> Result<usize, StorageError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM blocks", [], |row| row.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Fast O(1) count of stored PNS claims.
+    pub fn count_pns_claims(&self) -> Result<usize, StorageError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM pns_claims", [], |row| row.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Fast existence check for a block CID without loading raw bytes or writing `last_accessed`.
+    pub fn has_block(&self, cid: &[u8; 32]) -> bool {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM blocks WHERE cid = ?1)",
+                params![cid.as_slice()],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .unwrap_or(false)
+    }
+
+    /// Fast O(1) existence check for a channel message ID (prevents re-gossip loops on old messages).
+    pub fn has_channel_message(&self, id: &[u8; 32]) -> bool {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM channel_messages WHERE id = ?1)",
+                params![id.as_slice()],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|v| v != 0)
+            .unwrap_or(false)
+    }
+
+    /// Exact SQL aggregation of `(pinned_count, pinned_bytes, unpinned_count, unpinned_bytes)`.
+    pub fn get_storage_pin_breakdown(&self) -> Result<(usize, u64, usize, u64), StorageError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT pinned, COUNT(*), COALESCE(SUM(size_bytes), 0) FROM blocks GROUP BY pinned",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, bool>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut p_cnt = 0usize;
+        let mut p_bytes = 0u64;
+        let mut u_cnt = 0usize;
+        let mut u_bytes = 0u64;
+        for r in rows.flatten() {
+            if r.0 {
+                p_cnt = r.1.max(0) as usize;
+                p_bytes = r.2.max(0) as u64;
+            } else {
+                u_cnt = r.1.max(0) as usize;
+                u_bytes = r.2.max(0) as u64;
+            }
+        }
+        Ok((p_cnt, p_bytes, u_cnt, u_bytes))
+    }
+
+    /// Retrieve all PNS claims owned by a specific Ed25519 public key (indexed lookup)
     pub fn get_claims_by_owner(&self, owner_pubkey: &[u8; 32]) -> Result<Vec<HandleClaim>, rusqlite::Error> {
-        let all = self.get_all_pns_claims()?;
-        Ok(all.into_iter().filter(|c| &c.owner_pubkey == owner_pubkey).collect())
+        let mut stmt = self.conn.prepare(
+            "SELECT handle, pubkey, nonce, hash, sequence, timestamp, signature FROM pns_claims WHERE pubkey = ?1",
+        )?;
+        let rows = stmt.query_map(params![owner_pubkey.as_slice()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, u64>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, u64>(4)?,
+                row.get::<_, u64>(5)?,
+                row.get::<_, Vec<u8>>(6)?,
+            ))
+        })?;
+        let mut results = Vec::new();
+        for r in rows.flatten() {
+            if r.1.len() == 32 && r.3.len() == 32 && r.6.len() == 64 {
+                let mut pk = [0u8; 32];
+                pk.copy_from_slice(&r.1);
+                let mut hash = [0u8; 32];
+                hash.copy_from_slice(&r.3);
+                let mut sig = [0u8; 64];
+                sig.copy_from_slice(&r.6);
+                results.push(HandleClaim {
+                    handle: r.0,
+                    owner_pubkey: pk,
+                    nonce: r.2,
+                    hash,
+                    sequence: r.4,
+                    timestamp: r.5,
+                    signature: sig,
+                });
+            }
+        }
+        Ok(results)
     }
 
     /// Initialize P2P channel messages table in SQLite vault
@@ -900,12 +1014,17 @@ impl SqliteVault {
         }
     }
 
-    /// Retrieves a UserProfile by handle
+    /// Retrieves a UserProfile by handle (case-insensitive, strips leading '@')
     pub fn get_user_profile_by_handle(&self, handle: &str) -> Result<Option<UserProfile>, rusqlite::Error> {
+        let clean = handle.trim().trim_start_matches('@');
         let mut stmt = self.conn.prepare(
-            "SELECT pubkey, handle, avatar, bio, custom_status, updated_at, custom_font, custom_font_cid, name_animation, badge_style FROM user_profiles WHERE handle = ?1",
+            "SELECT pubkey, handle, avatar, bio, custom_status, updated_at, custom_font, custom_font_cid, name_animation, badge_style
+             FROM user_profiles
+             WHERE LOWER(LTRIM(handle, '@')) = LOWER(?1)
+             ORDER BY updated_at DESC
+             LIMIT 1",
         )?;
-        let mut rows = stmt.query(params![handle])?;
+        let mut rows = stmt.query(params![clean])?;
         if let Some(row) = rows.next()? {
             let pk_bytes: Vec<u8> = row.get(0)?;
             let handle: String = row.get(1)?;
@@ -936,6 +1055,128 @@ impl SqliteVault {
         } else {
             Ok(None)
         }
+    }
+
+    /// Retrieves all known UserProfiles ordered by most recently updated
+    pub fn get_all_user_profiles(&self) -> Result<Vec<UserProfile>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT pubkey, handle, avatar, bio, custom_status, updated_at, custom_font, custom_font_cid, name_animation, badge_style
+             FROM user_profiles
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let pk_bytes: Vec<u8> = row.get(0)?;
+            let handle: String = row.get(1)?;
+            let avatar: String = row.get(2).unwrap_or_default();
+            let bio: String = row.get(3).unwrap_or_default();
+            let custom_status: String = row.get(4).unwrap_or_default();
+            let updated_at: u64 = row.get(5)?;
+            let custom_font: String = row.get(6).unwrap_or_default();
+            let custom_font_cid: String = row.get(7).unwrap_or_default();
+            let name_animation: String = row.get(8).unwrap_or_default();
+            let badge_style: String = row.get(9).unwrap_or_default();
+            let mut pk = [0u8; 32];
+            if pk_bytes.len() == 32 {
+                pk.copy_from_slice(&pk_bytes);
+            }
+            Ok(UserProfile {
+                pubkey: pk,
+                handle,
+                avatar,
+                bio,
+                custom_status,
+                updated_at,
+                custom_font,
+                custom_font_cid,
+                name_animation,
+                badge_style,
+            })
+        })?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// Resolves a handle to an observed `(pubkey, handle)` across synced messages, space members,
+    /// Tortuga posts, and app records when no `user_profiles` or `pns_claims` row exists yet.
+    pub fn find_author_pubkey_by_handle(&self, handle: &str) -> Option<([u8; 32], String)> {
+        let clean = handle.trim().trim_start_matches('@');
+        if clean.is_empty() {
+            return None;
+        }
+        let queries = [
+            "SELECT author_pubkey, author_handle FROM channel_messages WHERE is_anonymous = 0 AND LOWER(LTRIM(author_handle, '@')) = LOWER(?1) ORDER BY timestamp DESC LIMIT 1",
+            "SELECT member_pubkey, member_handle FROM space_member_roles WHERE LOWER(LTRIM(member_handle, '@')) = LOWER(?1) LIMIT 1",
+            "SELECT author_pubkey, author_handle FROM tortuga_posts WHERE LOWER(LTRIM(author_handle, '@')) = LOWER(?1) ORDER BY created_at DESC LIMIT 1",
+            "SELECT author_pubkey, author_handle FROM app_records WHERE LOWER(LTRIM(author_handle, '@')) = LOWER(?1) ORDER BY created_at DESC LIMIT 1",
+        ];
+        for sql in queries {
+            if let Ok(mut stmt) = self.conn.prepare(sql) {
+                if let Ok(mut rows) = stmt.query(params![clean]) {
+                    if let Ok(Some(row)) = rows.next() {
+                        if let (Ok(pk_bytes), Ok(h)) = (row.get::<_, Vec<u8>>(0), row.get::<_, String>(1)) {
+                            if pk_bytes.len() == 32 && pk_bytes.iter().any(|&b| b != 0) {
+                                let mut pk = [0u8; 32];
+                                pk.copy_from_slice(&pk_bytes);
+                                return Some((pk, h));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Resolves a known handle for a given 32-byte public key across synced records.
+    pub fn find_handle_by_pubkey(&self, pubkey: &[u8; 32]) -> Option<String> {
+        let queries = [
+            "SELECT handle FROM user_profiles WHERE pubkey = ?1 LIMIT 1",
+            "SELECT handle FROM pns_claims WHERE pubkey = ?1 ORDER BY timestamp DESC LIMIT 1",
+            "SELECT author_handle FROM channel_messages WHERE is_anonymous = 0 AND author_pubkey = ?1 ORDER BY timestamp DESC LIMIT 1",
+            "SELECT member_handle FROM space_member_roles WHERE member_pubkey = ?1 LIMIT 1",
+            "SELECT author_handle FROM tortuga_posts WHERE author_pubkey = ?1 ORDER BY created_at DESC LIMIT 1",
+            "SELECT author_handle FROM app_records WHERE author_pubkey = ?1 ORDER BY created_at DESC LIMIT 1",
+        ];
+        for sql in queries {
+            if let Ok(mut stmt) = self.conn.prepare(sql) {
+                if let Ok(mut rows) = stmt.query(params![pubkey.as_slice()]) {
+                    if let Ok(Some(row)) = rows.next() {
+                        if let Ok(h) = row.get::<_, String>(0) {
+                            let trimmed = h.trim();
+                            if !trimmed.is_empty() {
+                                return Some(trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Returns distinct non-anonymous `(author_pubkey, author_handle)` pairs who have posted
+    /// in any channel belonging to `space_id`.
+    pub fn get_space_active_authors(&self, space_id: &str) -> Result<Vec<([u8; 32], String)>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT cm.author_pubkey, cm.author_handle, MAX(cm.timestamp) AS last_ts
+             FROM channel_messages cm
+             INNER JOIN space_channels sc ON cm.channel = sc.id
+             WHERE sc.space_id = ?1 AND cm.is_anonymous = 0
+             GROUP BY cm.author_pubkey
+             ORDER BY last_ts DESC",
+        )?;
+        let rows = stmt.query_map(params![space_id], |row| {
+            let pk_bytes: Vec<u8> = row.get(0)?;
+            let handle: String = row.get(1)?;
+            let mut pk = [0u8; 32];
+            if pk_bytes.len() == 32 {
+                pk.copy_from_slice(&pk_bytes);
+            }
+            Ok((pk, handle))
+        })?;
+        Ok(rows
+            .flatten()
+            .filter(|(pk, h)| pk.iter().any(|&b| b != 0) && !h.trim().is_empty())
+            .collect())
     }
 
     /// Stores or updates a SpaceChannel in SQLite vault
@@ -1894,16 +2135,21 @@ impl SqliteVault {
         Ok(out)
     }
 
-    /// Deletes all unpinned cached blocks to reclaim local disk space while preserving pinned content.
+    /// Deletes all unpinned cached blocks (and their FTS entries) to reclaim local disk space
+    /// while preserving user-pinned content.
     pub fn prune_unpinned_blocks(&mut self) -> Result<(usize, u64), StorageError> {
-        let freed: u64 = self.conn.query_row(
+        let tx = self.conn.transaction()?;
+        let freed: u64 = tx.query_row(
             "SELECT COALESCE(SUM(size_bytes), 0) FROM blocks WHERE pinned = 0",
             [],
             |row| row.get(0),
         )?;
-        let deleted = self
-            .conn
-            .execute("DELETE FROM blocks WHERE pinned = 0", [])?;
+        let _ = tx.execute(
+            "DELETE FROM blocks_fts WHERE cid_hex IN (SELECT lower(hex(cid)) FROM blocks WHERE pinned = 0)",
+            [],
+        );
+        let deleted = tx.execute("DELETE FROM blocks WHERE pinned = 0", [])?;
+        tx.commit()?;
         Ok((deleted, freed))
     }
 
@@ -2082,6 +2328,53 @@ impl SqliteVault {
             params![my_pubkey, peer_pubkey],
         )?;
         Ok(())
+    }
+
+    pub fn mark_direct_message_read_by_id(&self, my_pubkey: &str, dm_id: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE direct_messages SET is_read = 1 WHERE to_pubkey = ?1 AND id = ?2",
+            params![my_pubkey, dm_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_all_direct_messages_read(&self, my_pubkey: &str) -> Result<(), rusqlite::Error> {
+        self.conn.execute(
+            "UPDATE direct_messages SET is_read = 1 WHERE to_pubkey = ?1 AND is_read = 0",
+            params![my_pubkey],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_all_direct_messages_for_user(
+        &self,
+        my_pubkey: &str,
+        limit: usize,
+    ) -> Result<Vec<DirectMessage>, rusqlite::Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, from_pubkey, to_pubkey, from_handle, to_handle, content, attachment, timestamp, is_read
+             FROM direct_messages
+             WHERE to_pubkey = ?1 OR from_pubkey = ?1
+             ORDER BY timestamp DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![my_pubkey, limit as i64], |row| {
+            let att_str: Option<String> = row.get(6)?;
+            let attachment = att_str.and_then(|s| serde_json::from_str(&s).ok());
+            let is_read_int: i64 = row.get(8)?;
+            Ok(DirectMessage {
+                id: row.get(0)?,
+                from_pubkey: row.get(1)?,
+                to_pubkey: row.get(2)?,
+                from_handle: row.get(3)?,
+                to_handle: row.get(4)?,
+                content: row.get(5)?,
+                attachment,
+                timestamp: row.get(7)?,
+                is_read: is_read_int != 0,
+            })
+        })?;
+        Ok(rows.flatten().collect())
     }
 
     pub fn get_recent_dm_peers(&self, my_pubkey: &str) -> Result<Vec<DmPeerSummary>, rusqlite::Error> {
@@ -3083,12 +3376,14 @@ impl BlockStore for SqliteVault {
 
         let tx = self.conn.transaction()?;
 
+        // Preserve existing user pin status (`MAX(blocks.pinned, excluded.pinned)`) so P2P
+        // re-caching never silently un-pins content the user explicitly pinned!
         tx.execute(
             "INSERT INTO blocks (cid, data, pinned, size_bytes, last_accessed)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(cid) DO UPDATE SET
                 last_accessed = excluded.last_accessed,
-                pinned = excluded.pinned",
+                pinned = MAX(blocks.pinned, excluded.pinned)",
             params![block.cid.as_slice(), block.data, pinned, block_size, now],
         )?;
 
@@ -3109,27 +3404,32 @@ impl BlockStore for SqliteVault {
     }
 
     fn get_block(&self, cid: &[u8; 32]) -> Result<Block, StorageError> {
-        let data: Vec<u8> = {
+        let (data, pinned, last_accessed): (Vec<u8>, bool, i64) = {
             let mut stmt = self
                 .conn
-                .prepare("SELECT data FROM blocks WHERE cid = ?1")?;
-            stmt.query_row(params![cid.as_slice()], |row| row.get(0))
-                .map_err(|e| match e {
-                    rusqlite::Error::QueryReturnedNoRows => StorageError::BlockNotFound,
-                    other => StorageError::DatabaseError(other),
-                })?
+                .prepare("SELECT data, pinned, last_accessed FROM blocks WHERE cid = ?1")?;
+            stmt.query_row(params![cid.as_slice()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => StorageError::BlockNotFound,
+                other => StorageError::DatabaseError(other),
+            })?
         };
 
-        // Update last_accessed timestamp
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| StorageError::TimeError)?
-            .as_millis() as i64;
-
-        self.conn.execute(
-            "UPDATE blocks SET last_accessed = ?1 WHERE cid = ?2",
-            params![now, cid.as_slice()],
-        )?;
+        // Skip LRU write for pinned blocks (never LRU-evicted), and coalesce rapid burst reads
+        if !pinned {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| StorageError::TimeError)?
+                .as_millis() as i64;
+            if now.saturating_sub(last_accessed) >= 10 {
+                let _ = self.conn.execute(
+                    "UPDATE blocks SET last_accessed = ?1 WHERE cid = ?2",
+                    params![now, cid.as_slice()],
+                );
+            }
+        }
 
         let block = Block { cid: *cid, data };
         Ok(block)
@@ -4020,5 +4320,66 @@ mod tests {
         let (likes2, _, _, has_liked2, _) = vault.get_tortuga_post_stats(&post1.id, Some(&alice_pk)).unwrap();
         assert_eq!(likes2, 0);
         assert!(!has_liked2);
+    }
+
+    #[test]
+    fn test_pin_preservation_o1_counters_and_pns_handle_lookup() {
+        let mut vault = create_test_vault(1024 * 1024);
+        let pinned_block = Block::new(b"user-pinned-sovereign-asset".to_vec()).unwrap();
+        let cached_block = Block::new(b"ephemeral-p2p-cache-item".to_vec()).unwrap();
+
+        vault.store_block(&pinned_block, true).unwrap();
+        vault.store_block(&cached_block, false).unwrap();
+
+        // Re-caching an already-pinned block with pinned=false MUST preserve pinned=true!
+        vault.store_block(&pinned_block, false).unwrap();
+
+        assert_eq!(vault.count_blocks().unwrap(), 2);
+        assert!(vault.has_block(&pinned_block.cid));
+        assert!(vault.has_block(&cached_block.cid));
+        assert!(!vault.has_block(&[9u8; 32]));
+
+        let (pinned_count, pinned_bytes, unpinned_count, unpinned_bytes) =
+            vault.get_storage_pin_breakdown().unwrap();
+        assert_eq!(pinned_count, 1);
+        assert_eq!(pinned_bytes, pinned_block.data.len() as u64);
+        assert_eq!(unpinned_count, 1);
+        assert_eq!(unpinned_bytes, cached_block.data.len() as u64);
+
+        // Verify find_handle_by_pubkey resolves from pns_claims.pubkey column cleanly
+        let pk = [42u8; 32];
+        let claim = HandleClaim {
+            handle: "captain_blackbeard".to_string(),
+            owner_pubkey: pk,
+            nonce: 7,
+            hash: [3u8; 32],
+            sequence: 1,
+            timestamp: 1000,
+            signature: [0u8; 64],
+        };
+        vault.store_pns_claim(&claim).unwrap();
+        assert_eq!(vault.count_pns_claims().unwrap(), 1);
+        assert_eq!(
+            vault.find_handle_by_pubkey(&pk),
+            Some("captain_blackbeard".to_string())
+        );
+
+        // Verify O(1) has_channel_message
+        let msg_id = [77u8; 32];
+        let msg = ChannelMessage {
+            id: msg_id,
+            channel: "general".to_string(),
+            author_handle: "captain_blackbeard".to_string(),
+            author_pubkey: pk,
+            is_anonymous: false,
+            content: "Ahoy".to_string(),
+            attachment: None,
+            timestamp: 1000,
+            signature: [0u8; 64],
+            sequence: 1,
+        };
+        assert!(!vault.has_channel_message(&msg_id));
+        vault.store_channel_message(&msg).unwrap();
+        assert!(vault.has_channel_message(&msg_id));
     }
 }

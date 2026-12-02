@@ -159,12 +159,18 @@ pub struct BridgeServiceConfig {
     #[serde(default)]
     pub name: String,
     pub local_port: u16,
+    #[serde(default = "default_bridge_protocol")]
+    pub protocol: String,
     #[serde(default = "default_wildcard_handles")]
     pub allowed_handles: Vec<String>,
 }
 
 fn default_wildcard_handles() -> Vec<String> {
     vec!["*".to_string()]
+}
+
+fn default_bridge_protocol() -> String {
+    "both".to_string()
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -174,6 +180,8 @@ pub struct BridgeTunnelConfig {
     #[serde(default = "default_tunnel_bind_addr")]
     pub bind_address: String,
     pub local_listen_port: u16,
+    #[serde(default = "default_bridge_protocol")]
+    pub protocol: String,
     pub target_handle: String,
     #[serde(default)]
     pub target_port: Option<u16>,

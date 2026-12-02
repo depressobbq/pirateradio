@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TreasureStash • Peer-Hosted File Sharing</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#0c1118; --panel:#151d28; --border:#273447; --text:#e8eef7; --muted:#8ea0b8; --accent:#10b981; --blue:#3b82f6; }
     * { box-sizing:border-box; }
@@ -28,7 +30,7 @@
     .modal { width:min(540px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
   </style>
 </head>
-<body>
+<body data-pr-app="stash">
   <header>
     <div class="brand">📦 TreasureStash <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P File Sharing & Seeding</span></div>
     <div class="nav">
@@ -99,14 +101,19 @@
         box.innerHTML = '<div style="padding:24px;color:var(--muted);">No shared files yet. Click <strong>⬆ Share File to Swarm</strong> to seed the first file!</div>';
         return;
       }
-      box.innerHTML = data.files.map(f => `
+      box.innerHTML = data.files.map(f => {
+        const validCid = /^[a-fA-F0-9]{64}$/.test(String(f.file_cid || ''));
+        const safeDl = validCid
+          ? `/api/stash/download/${encodeURIComponent(f.file_cid)}/${encodeURIComponent(f.filename || 'download.bin')}`
+          : '#';
+        return `
         <div class="file-row">
           <div style="flex:1;min-width:240px;">
             <div style="font-weight:700;font-size:1.05rem;">${esc(f.title)}</div>
             <div style="color:var(--muted);font-size:0.84rem;margin:3px 0;">
-              <code>${esc(f.filename)}</code> • ${fmtSize(f.size_bytes)} • by @${esc(f.author_handle)} • CID <code>${esc(f.file_cid.slice(0,12))}...</code>
+              <code>${esc(f.filename)}</code> • ${fmtSize(f.size_bytes)} • by @${esc(f.author_handle)} • CID <code>${esc(String(f.file_cid || '').slice(0,12))}...</code>
             </div>
-            <div style="font-size:0.86rem;color:#cbd5e1;">${esc(f.description || '')}</div>
+            <div style="font-size:0.86rem;color:var(--text);opacity:0.88;">${esc(f.description || '')}</div>
             <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
               <span class="badge">${esc(f.category)}</span>
               <span class="badge seed">🌱 ${f.seeders} seeder(s)</span>
@@ -115,18 +122,30 @@
             </div>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
-            <button class="btn secondary" onclick="seedFile('${esc(f.id)}')">🌱 Pin & Seed</button>
-            <a class="btn blue" href="${esc(f.download_url)}">⬇ Download</a>
+            <button class="btn secondary" data-seed-id="${esc(f.id)}">🌱 Pin &amp; Seed</button>
+            <a class="btn blue" href="${esc(safeDl)}">⬇ Download</a>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
+    document.getElementById('files-box').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-seed-id]');
+      if (btn) seedFile(btn.getAttribute('data-seed-id'), btn);
+    });
 
-    async function seedFile(id) {
-      const res = await fetch(`/api/stash/item/${encodeURIComponent(id)}/seed`, { method: 'POST' });
-      const data = await res.json();
-      if (data.success) loadFiles();
-      else alert(data.error || 'Failed to pull & pin block');
+    async function seedFile(id, btn) {
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Seeding...'; }
+      try {
+        const res = await fetch(`/api/stash/item/${encodeURIComponent(id)}/seed`, { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) loadFiles();
+        else alert(data.error || `Failed to pull & pin block (${res.status})`);
+      } catch (e) {
+        alert('Seed failed: ' + (e.message || e));
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🌱 Pin & Seed'; }
+      }
     }
 
     document.getElementById('btn-open-up').onclick = () => document.getElementById('modal-up').classList.remove('hidden');
@@ -141,16 +160,22 @@
       fd.append('tags', document.getElementById('up-tags').value.trim());
       fd.append('file', file);
       st.textContent = 'Computing BLAKE3 hash & announcing to swarm...';
-      const res = await fetch('/api/stash/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (data.success) {
-        document.getElementById('modal-up').classList.add('hidden');
-        document.getElementById('up-title').value = '';
-        document.getElementById('up-desc').value = '';
-        st.textContent = '';
-        loadFiles();
-      } else {
-        st.textContent = data.error || 'Upload failed';
+      try {
+        const res = await fetch('/api/stash/upload', { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          document.getElementById('modal-up').classList.add('hidden');
+          document.getElementById('up-title').value = '';
+          document.getElementById('up-desc').value = '';
+          document.getElementById('up-tags').value = '';
+          document.getElementById('up-file').value = '';
+          st.textContent = '';
+          loadFiles();
+        } else {
+          st.textContent = data.error || `Upload failed (${res.status})`;
+        }
+      } catch (e) {
+        st.textContent = 'Upload failed: ' + (e.message || e);
       }
     };
     document.getElementById('stash-q').oninput = loadFiles;

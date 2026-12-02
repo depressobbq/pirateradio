@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Pirate Radio v0.1.2 — Release Packaging Script
+# Pirate Radio — Release Packaging Script
 # Produces:
-#   1. dist/pirate-radio-v0.1.2-linux-x86_64              (raw headless Linux server binary, zero GUI deps)
-#   2. dist/pirate-radio-v0.1.2-linux-x86_64-server.tar.gz (headless server bundle + systemd + config)
-#   3. dist/Pirate_Radio-0.1.2-x86_64.AppImage            (Linux desktop AppImage: Blinkenlights GUI + system tray)
-#   4. dist/pirate-radio-v0.1.2-windows-x86_64.exe        (raw Windows CLI/headless executable)
-#   5. dist/pirate-radio-v0.1.2-windows-x86_64.zip        (Windows desktop bundle: Blinkenlights GUI + system tray + node)
-#   6. dist/SHA256SUMS.txt                                (verified SHA-256 checksums)
+#   1. dist/pirate-radio-v<VERSION>-linux-x86_64              (raw headless Linux server binary, zero GUI deps)
+#   2. dist/pirate-radio-v<VERSION>-linux-x86_64-server.tar.gz (headless server bundle + systemd + config)
+#   3. dist/Pirate_Radio-<VERSION>-x86_64.AppImage            (Linux desktop AppImage: self-contained GUI + system tray)
+#   4. dist/pirate-radio-v<VERSION>-windows-x86_64.exe        (self-contained Windows GUI executable: embedded node + status window + tray, zero console)
+#   5. dist/pirate-radio-v<VERSION>-windows-x86_64.zip        (Windows desktop bundle: Pirate Radio.exe GUI + optional CLI + config + docs)
+#   6. dist/SHA256SUMS.txt                                    (verified SHA-256 checksums)
 
 set -euo pipefail
 
@@ -140,21 +140,16 @@ if [ ! -f "$WIN_DESKTOP_BIN" ]; then
     exit 1
 fi
 
-cp "$WIN_BIN" "$DIST_DIR/pirate-radio-v${VERSION}-windows-x86_64.exe"
+# Primary standalone Windows executable is the self-contained GUI + embedded node (no console window!)
+cp "$WIN_DESKTOP_BIN" "$DIST_DIR/pirate-radio-v${VERSION}-windows-x86_64.exe"
 
 WIN_STAGE="$DIST_DIR/stage_windows/pirate-radio-v${VERSION}-windows-x86_64"
 mkdir -p "$WIN_STAGE"
-cp "$WIN_DESKTOP_BIN" "$WIN_STAGE/pirate-radio-desktop.exe"
-cp "$WIN_BIN" "$WIN_STAGE/pirate-radio.exe"
+cp "$WIN_DESKTOP_BIN" "$WIN_STAGE/Pirate Radio.exe"
+cp "$WIN_BIN" "$WIN_STAGE/pirate-radio-cli.exe"
 cp "$ROOT_DIR/config.toml" "$WIN_STAGE/"
 cp "$ROOT_DIR/LICENSE" "$WIN_STAGE/"
 cp "$ROOT_DIR/README.md" "$WIN_STAGE/"
-
-# Convenience double-click launcher that starts the native Blinkenlights status window & system tray
-cat > "$WIN_STAGE/Launch Pirate Radio.bat" <<'EOF'
-@echo off
-start "" "%~dp0pirate-radio-desktop.exe" %*
-EOF
 
 python3 - "$DIST_DIR/stage_windows" "$DIST_DIR/pirate-radio-v${VERSION}-windows-x86_64.zip" <<'PYEOF'
 import os, sys, zipfile

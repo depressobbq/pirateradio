@@ -366,33 +366,32 @@ pub async fn api_tube_upload_handler(
         title = "Untitled Broadcast".to_string();
     }
 
-    let (video_rec, video_cid) = {
+    let (video_rec, video_cid, thumb_block_opt) = {
         let mut guard = state.lock().unwrap();
-        let v_block = match Block::new(v_bytes) {
-            Ok(b) => b,
-            Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": e.to_string() })),
-                )
-                    .into_response()
-            }
-        };
+        let v_size = v_bytes.len();
+        let (v_block, _chunks) =
+            match crate::net::store_chunked_asset_for_node(&mut guard, v_bytes, mime, true) {
+                Ok(res) => res,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response()
+                }
+            };
         let v_cid = to_hex(&v_block.cid);
-        let v_size = v_block.data.len();
-        let _ = guard.vault.store_block(&v_block, true);
 
-        let thumb_cid = thumb_bytes.and_then(|tb| {
+        let thumb_block = thumb_bytes.and_then(|tb| {
             if detect_mime(&tb).starts_with("image/") {
-                Block::new(tb).ok().map(|b| {
-                    let c = to_hex(&b.cid);
-                    let _ = guard.vault.store_block(&b, true);
-                    c
+                Block::new(tb).ok().inspect(|b| {
+                    let _ = guard.vault.store_block(b, true);
                 })
             } else {
                 None
             }
         });
+        let thumb_cid = thumb_block.as_ref().map(|b| to_hex(&b.cid));
 
         let payload = VideoPayload {
             title,
@@ -415,8 +414,26 @@ pub async fn api_tube_upload_handler(
         );
         let _ = guard.vault.store_app_record(&rec);
         guard.tick_clock();
-        (rec, v_cid)
+        (rec, v_cid, thumb_block)
     };
+
+    // Push only small video thumbnails (<= 2 MiB); full videos stay 100% on-demand via `/blob/:cid`.
+    if let Some(tb) = thumb_block_opt {
+        if tb.data.len() <= crate::net::MAX_PUSH_BLOCK_BYTES {
+            let cid_hex = to_hex(&tb.cid);
+            let s_push = Arc::clone(&state);
+            tokio::spawn(async move {
+                broadcast_event(
+                    &s_push,
+                    &TransportEvent::BlockResponse {
+                        request_id: format!("push:{}", cid_hex),
+                        block: tb,
+                    },
+                )
+                .await;
+            });
+        }
+    }
 
     broadcast_event(&state, &TransportEvent::AppRecordAnnounce { record: video_rec.clone() }).await;
 

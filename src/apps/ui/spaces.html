@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Pirate Spaces</title>
+    <link rel="stylesheet" href="/ui/theme.css">
+    <script src="/ui/shell.js" defer></script>
     <style>
         :root {
             --bg-servers: #1e1f22;
@@ -2799,7 +2801,7 @@
 
     </style>
 </head>
-<body>
+<body data-pr-app="spaces">
     <div class="app-layout">
         <!-- 1. SERVER / SPACES RAIL -->
         <div class="server-rail">
@@ -3331,8 +3333,18 @@
                             </div>
                         </div>
                         <div style="display: flex; gap: 10px; align-items: center;">
+                            <button type="button" class="topbar-btn" id="btn-plank-probe" onclick="probePlankShortestRoutes()" style="padding: 6px 14px; font-size: 13px; border-color: rgba(16,185,129,0.45); color: #8bf3b3;">⚡ Probe Shortest Routes</button>
                             <button type="button" class="topbar-btn" id="btn-plank-refresh" onclick="loadBridgeStatus()" style="padding: 6px 14px; font-size: 13px;">🔄 Refresh Status</button>
                         </div>
+                    </div>
+
+                    <!-- Live Measured Mesh Routes Bar -->
+                    <div id="plank-routes-bar" style="background: rgba(16, 185, 129, 0.06); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                        <div style="font-size: 12px; color: var(--text-muted);">
+                            <strong style="color: #8bf3b3;">🧭 Route-Aware Engine:</strong>
+                            <span id="plank-routes-summary">Auto-selects Direct LAN (&lt;1 ms) → Direct P2P → Lowest-RTT Relay with TCP_NODELAY &amp; lossless sequence ordering.</span>
+                        </div>
+                        <div id="plank-routes-pills" style="display: flex; gap: 6px; flex-wrap: wrap;"></div>
                     </div>
 
                     <!-- Live Stats Ribbon -->
@@ -3376,15 +3388,26 @@
                                 <input class="modal-input" id="plank-auto-peer-input" list="plank-peers-datalist" placeholder="Friend handle (e.g. alice)" style="margin: 0; font-size: 13px;">
                                 <datalist id="plank-peers-datalist"></datalist>
                             </div>
-                            <div style="width: 200px;">
+                            <div style="width: 215px;">
                                 <select id="plank-auto-port-select" class="modal-input" style="margin: 0; font-size: 13px;">
-                                    <option value="25565">Minecraft (25565)</option>
-                                    <option value="7777">Terraria (7777)</option>
-                                    <option value="2456">Valheim (2456)</option>
-                                    <option value="8211">Palworld (8211)</option>
-                                    <option value="30000">Foundry VTT (30000)</option>
-                                    <option value="8080">Web / App (8080)</option>
-                                    <option value="custom">Custom Port...</option>
+                                    <option value="25565" data-proto="tcp">Minecraft Java (25565 TCP)</option>
+                                    <option value="19132" data-proto="udp">Minecraft Bedrock (19132 UDP)</option>
+                                    <option value="2456" data-proto="udp">Valheim (2456 UDP)</option>
+                                    <option value="8211" data-proto="udp">Palworld (8211 UDP)</option>
+                                    <option value="34197" data-proto="udp">Factorio (34197 UDP)</option>
+                                    <option value="27015" data-proto="both">Source / CS / Quake (27015)</option>
+                                    <option value="16261" data-proto="udp">Project Zomboid (16261 UDP)</option>
+                                    <option value="7777" data-proto="both">Terraria (7777 TCP+UDP)</option>
+                                    <option value="30000" data-proto="tcp">Foundry VTT (30000 TCP)</option>
+                                    <option value="8080" data-proto="tcp">Web / App (8080 TCP)</option>
+                                    <option value="custom" data-proto="both">Custom Port...</option>
+                                </select>
+                            </div>
+                            <div style="width: 140px;">
+                                <select id="plank-auto-proto-select" class="modal-input" style="margin: 0; font-size: 13px;">
+                                    <option value="both" selected>TCP + UDP (Auto)</option>
+                                    <option value="udp">UDP Only</option>
+                                    <option value="tcp">TCP Only</option>
                                 </select>
                             </div>
                             <div id="plank-auto-custom-port-box" style="display: none; width: 100px;">
@@ -3418,19 +3441,21 @@
                             <div style="margin-bottom: 12px;">
                                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px;">Quick Presets</div>
                                 <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Minecraft', 25565)" style="font-size: 11px; padding: 3px 8px;">⛏️ Minecraft</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Terraria', 7777)" style="font-size: 11px; padding: 3px 8px;">🌲 Terraria</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Valheim', 2456)" style="font-size: 11px; padding: 3px 8px;">⚔️ Valheim</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Palworld', 8211)" style="font-size: 11px; padding: 3px 8px;">🐾 Palworld</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Foundry VTT', 30000)" style="font-size: 11px; padding: 3px 8px;">🎲 Foundry</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Web/App', 8080)" style="font-size: 11px; padding: 3px 8px;">🌐 Web</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Minecraft Java', 25565, 'tcp')" style="font-size: 11px; padding: 3px 8px;">⛏️ MC Java</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Minecraft Bedrock', 19132, 'udp')" style="font-size: 11px; padding: 3px 8px;">🧱 Bedrock (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Valheim', 2456, 'udp')" style="font-size: 11px; padding: 3px 8px;">⚔️ Valheim (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Factorio', 34197, 'udp')" style="font-size: 11px; padding: 3px 8px;">⚙️ Factorio (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Source/Quake', 27015, 'both')" style="font-size: 11px; padding: 3px 8px;">🎯 Source/FPS</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Palworld', 8211, 'udp')" style="font-size: 11px; padding: 3px 8px;">🐾 Palworld (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Terraria', 7777, 'both')" style="font-size: 11px; padding: 3px 8px;">🌲 Terraria</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankConnectPreset('Foundry VTT', 30000, 'tcp')" style="font-size: 11px; padding: 3px 8px;">🎲 Foundry</button>
                                 </div>
                             </div>
 
                             <div style="display: flex; flex-direction: column; gap: 10px; flex: 1;">
                                 <div>
                                     <label class="modal-label" style="font-size: 12px;">Tunnel Name</label>
-                                    <input class="modal-input" id="plank-tunnel-name" placeholder="e.g. Alice's Minecraft World" style="margin: 0; font-size: 13px;">
+                                    <input class="modal-input" id="plank-tunnel-name" placeholder="e.g. Alice's Valheim Server" style="margin: 0; font-size: 13px;">
                                 </div>
                                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
                                     <div>
@@ -3442,11 +3467,21 @@
                                         <input class="modal-input" id="plank-tunnel-remote-port" type="number" placeholder="25565" style="margin: 0; font-size: 13px;">
                                     </div>
                                 </div>
-                                <div>
-                                    <label class="modal-label" style="font-size: 12px;">Local Bind Port (Your Machine)</label>
-                                    <input class="modal-input" id="plank-tunnel-local-port" type="number" placeholder="25565" style="margin: 0; font-size: 13px;">
-                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">You will join your game at <code>127.0.0.1:[Local Port]</code></div>
+                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                                    <div>
+                                        <label class="modal-label" style="font-size: 12px;">Local Bind Port</label>
+                                        <input class="modal-input" id="plank-tunnel-local-port" type="number" placeholder="25565" style="margin: 0; font-size: 13px;">
+                                    </div>
+                                    <div>
+                                        <label class="modal-label" style="font-size: 12px;">Protocol</label>
+                                        <select class="modal-input" id="plank-tunnel-proto" style="margin: 0; font-size: 13px;">
+                                            <option value="both" selected>TCP + UDP (Auto)</option>
+                                            <option value="udp">UDP Only</option>
+                                            <option value="tcp">TCP Only</option>
+                                        </select>
+                                    </div>
                                 </div>
+                                <div style="font-size: 11px; color: var(--text-muted); margin-top: -4px;">You will join your game at <code>127.0.0.1:[Local Port]</code> (supports both TCP &amp; UDP games!)</div>
                                 <div style="margin-top: 8px;">
                                     <button type="button" class="modal-btn modal-btn-primary" id="btn-plank-tunnel-connect" style="width: 100%; padding: 10px; font-weight: 700; font-size: 13px; display: flex; justify-content: center; align-items: center; gap: 6px;">
                                         🔗 Connect Client Bridge
@@ -3469,23 +3504,35 @@
                             <div style="margin-bottom: 12px;">
                                 <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px;">Host Presets</div>
                                 <div style="display: flex; flex-wrap: wrap; gap: 6px;">
-                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Minecraft World', 25565)" style="font-size: 11px; padding: 3px 8px;">⛏️ Minecraft</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Terraria World', 7777)" style="font-size: 11px; padding: 3px 8px;">🌲 Terraria</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Valheim Server', 2456)" style="font-size: 11px; padding: 3px 8px;">⚔️ Valheim</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Palworld Server', 8211)" style="font-size: 11px; padding: 3px 8px;">🐾 Palworld</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Foundry VTT Session', 30000)" style="font-size: 11px; padding: 3px 8px;">🎲 Foundry</button>
-                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('SSH Daemon', 22)" style="font-size: 11px; padding: 3px 8px;">🔐 SSH</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Minecraft World', 25565, 'tcp')" style="font-size: 11px; padding: 3px 8px;">⛏️ MC Java</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Bedrock Server', 19132, 'udp')" style="font-size: 11px; padding: 3px 8px;">🧱 Bedrock (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Valheim Server', 2456, 'udp')" style="font-size: 11px; padding: 3px 8px;">⚔️ Valheim (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Factorio Server', 34197, 'udp')" style="font-size: 11px; padding: 3px 8px;">⚙️ Factorio (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Source/FPS Server', 27015, 'both')" style="font-size: 11px; padding: 3px 8px;">🎯 Source/FPS</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Palworld Server', 8211, 'udp')" style="font-size: 11px; padding: 3px 8px;">🐾 Palworld (UDP)</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('Terraria World', 7777, 'both')" style="font-size: 11px; padding: 3px 8px;">🌲 Terraria</button>
+                                    <button type="button" class="media-btn" onclick="applyPlankHostPreset('SSH Daemon', 22, 'tcp')" style="font-size: 11px; padding: 3px 8px;">🔐 SSH</button>
                                 </div>
                             </div>
 
                             <div style="display: flex; flex-direction: column; gap: 10px; flex: 1;">
                                 <div>
                                     <label class="modal-label" style="font-size: 12px;">Service Name</label>
-                                    <input class="modal-input" id="plank-expose-name" placeholder="e.g. My Survival Realm" style="margin: 0; font-size: 13px;">
+                                    <input class="modal-input" id="plank-expose-name" placeholder="e.g. My Valheim Server" style="margin: 0; font-size: 13px;">
                                 </div>
-                                <div>
-                                    <label class="modal-label" style="font-size: 12px;">Local Port Running on Your Machine</label>
-                                    <input class="modal-input" id="plank-expose-port" type="number" placeholder="25565" style="margin: 0; font-size: 13px;">
+                                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                                    <div>
+                                        <label class="modal-label" style="font-size: 12px;">Local Port</label>
+                                        <input class="modal-input" id="plank-expose-port" type="number" placeholder="25565" style="margin: 0; font-size: 13px;">
+                                    </div>
+                                    <div>
+                                        <label class="modal-label" style="font-size: 12px;">Protocol</label>
+                                        <select class="modal-input" id="plank-expose-proto" style="margin: 0; font-size: 13px;">
+                                            <option value="both" selected>TCP + UDP (Auto)</option>
+                                            <option value="udp">UDP Only</option>
+                                            <option value="tcp">TCP Only</option>
+                                        </select>
+                                    </div>
                                 </div>
                                 <div>
                                     <label class="modal-label" style="font-size: 12px;">Allowed Friends / Handles</label>
@@ -4497,6 +4544,19 @@
                         <label style="font-size: 12px; display: flex; align-items: center; gap: 8px; cursor: pointer;">
                             <input type="checkbox" id="setting-auto-gain" checked> Automatic Gain Control
                         </label>
+                        <label style="font-size: 12px; display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                            <input type="checkbox" id="setting-vad-gate" checked onchange="vadGateEnabled = this.checked;"> Voice Activity Noise Gate (Silence Dead Air / Opus DTX)
+                        </label>
+                        <div style="background: rgba(0,0,0,0.22); padding: 8px 10px; border-radius: 6px; margin-top: 2px;">
+                            <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--text-muted); margin-bottom:4px;">
+                                <span>Mic Gate Threshold (cuts background hiss)</span>
+                                <span id="vad-threshold-label" style="color:var(--green); font-family:monospace;">-45 dB</span>
+                            </div>
+                            <input type="range" id="setting-vad-threshold" min="-65" max="-20" value="-45" style="width:100%;" oninput="vadThresholdDb = parseInt(this.value, 10); const lbl = document.getElementById('vad-threshold-label'); if (lbl) lbl.textContent = this.value + ' dB';">
+                            <div style="height:6px; background:rgba(255,255,255,0.08); border-radius:99px; overflow:hidden; margin-top:6px;">
+                                <div id="vad-live-meter" style="height:100%; width:0%; background:#23a55a; transition:width 0.06s linear;"></div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -4829,50 +4889,271 @@
         </div>
     </div>
 
-    <!-- MODAL: TRANSPORT-AGNOSTIC LINKS & BELL 202 ACOUSTIC VOICE-MODEM -->
+    <!-- MODAL: TRANSPORT-AGNOSTIC LINKS, PUBLIC POOL & BELL 202 ACOUSTIC VOICE-MODEM -->
     <div class="modal-overlay" id="modal-transports" style="z-index: 15450;">
-        <div class="modal-card" style="width: 680px; max-width: 95vw;">
+        <div class="modal-card" style="width: 860px; max-width: 96vw;">
             <div class="modal-header">
                 <div>
-                    <div class="modal-title">📡 Transports, Radio Mesh &amp; POTS Voice-Modem</div>
-                    <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">TCP/IP, LoRa/KISS RNode, Meshtastic, Bluetooth RFCOMM, Hayes Dial-Up, Pipe Plugins &amp; Bell 202 AFSK Audio</div>
+                    <div class="modal-title">📡 Network Health, Public Pool &amp; Transport Layers</div>
+                    <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">Encrypted TCP Mesh, Public Relay Pool, Meshtastic LoRa, KISS/RNode, Hayes Dial-Up POTS, Bluetooth RFCOMM, Pipe Plugins &amp; Bell 202 AFSK Audio</div>
                 </div>
                 <div style="cursor: pointer;" onclick="closeTransportsModal()">✕</div>
             </div>
-            <div class="modal-tab-body" style="max-height: 74vh; overflow-y: auto;">
+            <div class="modal-tab-body" style="max-height: 78vh; overflow-y: auto;">
+                <!-- Network Health & Public Server Pool Banner -->
+                <div id="transports-health-banner" style="background: #10131b; border: 1px solid #2b3042; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                            <span id="tp-health-pill" style="font-size: 11px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(35,165,90,0.2); color: #8bf3b3;">● CHECKING HEALTH...</span>
+                            <span style="font-size: 12px; color: var(--text-muted);">Active Mesh: <code id="tp-active-mesh" style="color: #fff;">—</code></span>
+                            <span style="font-size: 12px; color: var(--text-muted);">Chunk Mode: <strong id="tp-chunk-mode" style="color: #f8d486;">512 KiB</strong></span>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 12px; font-size: 12px;">
+                            <span style="color: #58b8ff;">TX: <strong id="tp-tx-total">0 B</strong></span>
+                            <span style="color: #8bf3b3;">RX: <strong id="tp-rx-total">0 B</strong></span>
+                            <button type="button" class="modal-btn cancel" style="font-size: 11px; padding: 4px 10px;" onclick="loadTransportsList()">🔄 Refresh</button>
+                        </div>
+                    </div>
+                    <div style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #232836;">
+                        <div style="font-size: 10px; font-weight: 800; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px;">Public Server Pool</div>
+                        <div id="tp-public-pool-list" style="display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-muted);">Loading public pool...</div>
+                    </div>
+                </div>
+
                 <!-- Active Transports List -->
                 <div style="font-size: 11px; font-weight: 800; color: var(--text-muted); text-transform: uppercase; margin-bottom: 6px;">Active Transport Links</div>
                 <div id="transports-active-list" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px;">Loading transports...</div>
 
-                <!-- Live Attach Secondary Transport -->
-                <div style="background: #141720; border: 1px solid #2c3140; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px;">
-                    <div style="font-size: 12px; font-weight: 700; color: #fff; margin-bottom: 8px;">🔌 Attach Secondary Transport Link (Live)</div>
-                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <select class="modal-select" id="attach-transport-kind" style="width: 195px;" onchange="toggleModemDialFields()">
-                            <option value="meshtastic">Meshtastic LoRa (:4403)</option>
-                            <option value="kiss">KISS TNC / LoRa RNode</option>
-                            <option value="bluetooth">Bluetooth RFCOMM (/dev/rfcomm0)</option>
-                            <option value="modem">Hayes AT POTS Dial-Up Modem</option>
-                            <option value="pipe">External Pipe Plugin (stdin/stdout)</option>
-                        </select>
-                        <input type="text" class="modal-input" id="attach-transport-target" placeholder="e.g. 192.168.1.40:4403 or /dev/ttyUSB0" style="flex: 1; min-width: 180px;">
-                        <button type="button" class="modal-btn confirm" style="font-size: 12px;" onclick="attachSecondaryTransport()">Attach</button>
-                    </div>
-                    <div id="attach-modem-extra" class="auth-hidden" style="display: flex; gap: 8px; margin-top: 8px; align-items: center;">
-                        <input type="text" class="modal-input" id="attach-modem-dial" placeholder="Phone number to dial (ATDT) or leave blank for Auto-Answer (RING -> ATA)" style="flex: 1;">
-                    </div>
-                    <div id="attach-transport-status" style="font-size: 11px; margin-top: 6px; color: var(--text-muted);"></div>
+                <!-- Dedicated Transport Layer Tabs -->
+                <div style="font-size: 11px; font-weight: 800; color: var(--text-muted); text-transform: uppercase; margin-bottom: 8px;">Configure &amp; Attach Transport Layers</div>
+                <div id="transport-layer-tabs" style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px;">
+                    <button type="button" class="modal-btn confirm tp-tab-btn" data-tp-tab="meshtastic" style="font-size: 12px; padding: 6px 11px;" onclick="selectTransportTab('meshtastic')">📡 Meshtastic LoRa</button>
+                    <button type="button" class="modal-btn cancel tp-tab-btn" data-tp-tab="kiss" style="font-size: 12px; padding: 6px 11px;" onclick="selectTransportTab('kiss')">📻 KISS / LoRa RNode</button>
+                    <button type="button" class="modal-btn cancel tp-tab-btn" data-tp-tab="modem" style="font-size: 12px; padding: 6px 11px;" onclick="selectTransportTab('modem')">☎️ Hayes Dial-Up Modem</button>
+                    <button type="button" class="modal-btn cancel tp-tab-btn" data-tp-tab="bluetooth" style="font-size: 12px; padding: 6px 11px;" onclick="selectTransportTab('bluetooth')">📶 Bluetooth RFCOMM</button>
+                    <button type="button" class="modal-btn cancel tp-tab-btn" data-tp-tab="pipe" style="font-size: 12px; padding: 6px 11px;" onclick="selectTransportTab('pipe')">🔌 Pipe Plugin</button>
+                    <button type="button" class="modal-btn cancel tp-tab-btn" data-tp-tab="acoustic" style="font-size: 12px; padding: 6px 11px;" onclick="selectTransportTab('acoustic')">🔊 Bell 202 Acoustic</button>
                 </div>
 
-                <!-- Pure-Rust Bell 202 AFSK Acoustic / Voice-Modem Transceiver -->
-                <div style="background: #12151c; border: 1px solid rgba(240, 178, 50, 0.45); border-radius: 10px; padding: 14px;">
-                    <div style="font-size: 13px; font-weight: 800; color: #f8d486; margin-bottom: 4px;">☎️ Bell 202 AFSK Acoustic &amp; POTS Voice-Modem Transceiver</div>
-                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 10px; line-height: 1.45;">
-                        Modulate signed Pirate Radio messages into classic 1200 Hz / 2200 Hz audio tones to transmit over a regular voice phone call, walkie-talkie, HF radio, or speaker-to-mic — and demodulate incoming audio directly into your node!
+                <!-- PANEL 1: MESHTASTIC LORA -->
+                <div id="tp-panel-meshtastic" class="tp-layer-panel" style="background: #141720; border: 1px solid #2c3140; border-radius: 10px; padding: 14px;">
+                    <div style="font-size: 13px; font-weight: 800; color: #8bf3b3; margin-bottom: 4px;">📡 Meshtastic LoRa Radio Bridge (TCP Protobuf API)</div>
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.45;">
+                        Connects directly to a Wi-Fi or Ethernet Meshtastic LoRa node on TCP port <code>4403</code>. Uses Pirate Radio Link Protocol (PRLP) bincode + Deflate chunking at a LoRa-safe <strong>200-byte MTU</strong> and automatically switches media fetching into 8 KiB hybrid chunks so LoRa links can aggregate alongside TCP peers.
                     </div>
+                    <div style="display: grid; grid-template-columns: 1fr 160px; gap: 10px; align-items: end; margin-bottom: 10px;">
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Meshtastic Node Address (host:port)</label>
+                            <input type="text" class="modal-input" id="tp-mesh-target" placeholder="e.g. 192.168.1.40:4403 or meshtastic.local:4403" style="width: 100%;">
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Link Profile</label>
+                            <input type="text" class="modal-input" value="Low-BW · 200B MTU" disabled style="width: 100%; opacity: 0.75;">
+                        </div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                        <span id="tp-status-meshtastic" style="font-size: 11px; color: var(--text-muted);"></span>
+                        <button type="button" class="modal-btn confirm" style="font-size: 12px;" onclick="attachTransportLayer('meshtastic')">📡 Attach Meshtastic Link</button>
+                    </div>
+                </div>
+
+                <!-- PANEL 2: KISS TNC / LORA RNODE / SERIAL -->
+                <div id="tp-panel-kiss" class="tp-layer-panel auth-hidden" style="background: #141720; border: 1px solid #2c3140; border-radius: 10px; padding: 14px;">
+                    <div style="font-size: 13px; font-weight: 800; color: #58b8ff; margin-bottom: 4px;">📻 KISS TNC / LoRa RNode / Amateur Packet Radio / Serial</div>
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.45;">
+                        Attaches to Direwolf, Mobilinkd, AX.25 TNCs, LoRa RNode, or raw serial links using KISS <code>0xC0</code> FEND framing. Works over TCP KISS bridges (<code>127.0.0.1:8001</code>) or local serial ports (<code>/dev/ttyUSB0</code>, <code>COM3</code>).
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 120px 175px; gap: 10px; align-items: end; margin-bottom: 10px;">
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">TCP Host:Port or Serial Device</label>
+                            <input type="text" class="modal-input" id="tp-kiss-target" placeholder="127.0.0.1:8001 or /dev/ttyUSB0 or COM3" style="width: 100%;">
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">MTU (bytes)</label>
+                            <input type="number" class="modal-input" id="tp-kiss-mtu" value="256" min="64" max="4096" style="width: 100%;">
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Bandwidth Class</label>
+                            <select class="modal-select" id="tp-kiss-bw" style="width: 100%;">
+                                <option value="low">Low-BW (PRLP 8 KiB)</option>
+                                <option value="high">High-BW (Full Swarm)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                        <span id="tp-status-kiss" style="font-size: 11px; color: var(--text-muted);"></span>
+                        <button type="button" class="modal-btn confirm" style="font-size: 12px;" onclick="attachTransportLayer('kiss')">📻 Attach KISS / RNode Link</button>
+                    </div>
+                </div>
+
+                <!-- PANEL 3: HAYES AT DIAL-UP POTS MODEM -->
+                <div id="tp-panel-modem" class="tp-layer-panel auth-hidden" style="background: #141720; border: 1px solid #2c3140; border-radius: 10px; padding: 14px;">
+                    <div style="font-size: 13px; font-weight: 800; color: #f8d486; margin-bottom: 4px;">☎️ Hayes AT Dial-Up POTS Modem (ATZ / ATDT / RING → ATA)</div>
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.45;">
+                        Connects Pirate Radio over a physical landline USB/serial dial-up modem (<code>/dev/ttyACM0</code>, <code>COM4</code>) or TCP modem simulator (<code>127.0.0.1:2323</code>) using standard Hayes AT commands and KISS framing once <code>CONNECT</code> is established.
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 120px; gap: 10px; align-items: end; margin-bottom: 10px;">
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Modem Serial Port or TCP Bridge</label>
+                            <input type="text" class="modal-input" id="tp-modem-target" placeholder="/dev/ttyACM0 or COM4 or 127.0.0.1:2323" style="width: 100%;">
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">MTU (bytes)</label>
+                            <input type="number" class="modal-input" id="tp-modem-mtu" value="512" min="64" max="2048" style="width: 100%;">
+                        </div>
+                    </div>
+                    <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 10px;">
+                        <label style="font-size: 12px; color: #fff; cursor: pointer; display: flex; align-items: center; gap: 6px;">
+                            <input type="radio" name="tp-modem-mode" value="answer" checked onchange="toggleModemModeUi()"> Auto-Answer Incoming Call (<code>RING → ATA</code>)
+                        </label>
+                        <label style="font-size: 12px; color: #fff; cursor: pointer; display: flex; align-items: center; gap: 6px;">
+                            <input type="radio" name="tp-modem-mode" value="dial" onchange="toggleModemModeUi()"> Dial Outbound Number (<code>ATDT</code>)
+                        </label>
+                    </div>
+                    <div id="tp-modem-dial-wrap" class="auth-hidden" style="margin-bottom: 10px;">
+                        <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Phone Number to Dial (ATDT)</label>
+                        <input type="text" class="modal-input" id="tp-modem-dial" placeholder="e.g. 555-0199 or 1-800-555-0142" style="width: 100%;">
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                        <span id="tp-status-modem" style="font-size: 11px; color: var(--text-muted);"></span>
+                        <button type="button" class="modal-btn confirm" style="font-size: 12px;" onclick="attachTransportLayer('modem')">☎️ Attach Hayes Modem</button>
+                    </div>
+                </div>
+
+                <!-- PANEL 4: INTERACTIVE BLUETOOTH RFCOMM -->
+                <div id="tp-panel-bluetooth" class="tp-layer-panel auth-hidden" style="background: #141720; border: 1px solid #2c3140; border-radius: 10px; padding: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+                        <div style="font-size: 13px; font-weight: 800; color: #9aa7ff;">📶 Bluetooth RFCOMM Mesh (Interactive Auto-Engage · 🔒 AEAD Encrypted)</div>
+                        <div style="display: flex; gap: 6px;">
+                            <button type="button" class="modal-btn confirm" style="font-size: 11px; padding: 5px 10px;" onclick="scanBluetoothDevices(false)">🔍 Scan Paired</button>
+                            <button type="button" class="modal-btn cancel" style="font-size: 11px; padding: 5px 10px;" onclick="scanBluetoothDevices(true)">📡 Active Scan (3s)</button>
+                        </div>
+                    </div>
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 10px; line-height: 1.45;">
+                        Discover paired or nearby Bluetooth devices and engage an AEAD-encrypted RFCOMM link with one click — no manual <code>/dev/rfcomm0</code> or <code>COM5</code> string required.
+                    </div>
+                    <div id="tp-bt-scan-summary" style="font-size: 11px; color: #8bf3b3; margin-bottom: 8px;">Click <strong>Scan Paired</strong> to discover Bluetooth devices.</div>
+                    <div id="tp-bt-device-list" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px;"></div>
+                    <details style="border-top: 1px solid #262b38; padding-top: 8px;">
+                        <summary style="font-size: 11px; color: var(--text-muted); cursor: pointer;">Manual RFCOMM / COM Port Override (Advanced)</summary>
+                        <div style="display: grid; grid-template-columns: 1fr 120px auto; gap: 8px; align-items: end; margin-top: 8px;">
+                            <div>
+                                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Serial Device / RFCOMM Path</label>
+                                <input type="text" class="modal-input" id="tp-bt-target" placeholder="/dev/rfcomm0 or COM5" style="width: 100%;">
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">MTU (bytes)</label>
+                                <input type="number" class="modal-input" id="tp-bt-mtu" value="512" min="64" max="4096" style="width: 100%;">
+                            </div>
+                            <button type="button" class="modal-btn cancel" style="font-size: 12px;" onclick="attachTransportLayer('bluetooth')">Attach Port</button>
+                        </div>
+                    </details>
+                    <div id="tp-status-bluetooth" style="font-size: 11px; color: var(--text-muted); margin-top: 6px;"></div>
+                </div>
+
+                <!-- PANEL 5: EXTERNAL PIPE PLUGIN -->
+                <div id="tp-panel-pipe" class="tp-layer-panel auth-hidden" style="background: #141720; border: 1px solid #2c3140; border-radius: 10px; padding: 14px;">
+                    <div style="font-size: 13px; font-weight: 800; color: #d6a4ff; margin-bottom: 4px;">🔌 External Transport Plugin (<code>pipe://</code> stdin/stdout · 🔒 AEAD Encrypted)</div>
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 12px; line-height: 1.45;">
+                        Spawns any custom bridge binary or script (Yggdrasil, Tor/I2P, Reticulum, APRS, satellite, laser link) and exchanges AEAD-encrypted KISS/PRLP frames over standard input/output.
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 120px 175px; gap: 10px; align-items: end; margin-bottom: 10px;">
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Executable Command &amp; Arguments</label>
+                            <input type="text" class="modal-input" id="tp-pipe-target" placeholder="e.g. /usr/local/bin/my-radio-bridge --freq 915" style="width: 100%;">
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">MTU (bytes)</label>
+                            <input type="number" class="modal-input" id="tp-pipe-mtu" value="512" min="64" max="65535" style="width: 100%;">
+                        </div>
+                        <div>
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Bandwidth Class</label>
+                            <select class="modal-select" id="tp-pipe-bw" style="width: 100%;">
+                                <option value="low">Low-BW (PRLP 8 KiB)</option>
+                                <option value="high">High-BW (Full Swarm)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                        <span id="tp-status-pipe" style="font-size: 11px; color: var(--text-muted);"></span>
+                        <button type="button" class="modal-btn confirm" style="font-size: 12px;" onclick="attachTransportLayer('pipe')">🔌 Attach Pipe Plugin</button>
+                    </div>
+                </div>
+
+                <!-- PANEL 6: LIVE ACTIVATABLE BELL 202 AFSK VOICE-MODEM & AUDIO ROUTING -->
+                <div id="tp-panel-acoustic" class="tp-layer-panel auth-hidden" style="background: #12151c; border: 1px solid rgba(240, 178, 50, 0.45); border-radius: 10px; padding: 14px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
+                        <div style="font-size: 13px; font-weight: 800; color: #f8d486;">🔊 Bell 202 AFSK Voice-Modem (🔒 AEAD Encrypted · Live Audio Routing)</div>
+                        <span id="acoustic-live-pill" style="font-size: 10px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(148,155,164,0.18); color: #b5bac1;">○ STANDBY</span>
+                    </div>
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 10px; line-height: 1.45;">
+                        Activate Bell 202 (1200 Hz / 2200 Hz) as a live AEAD-encrypted audio transport and choose where to hear or pipe it: Browser Speakers / Virtual Audio Cable, Direct OS Audio Sink, File/FIFO/External Command, or DSP Loopback Self-Test. Zero plaintext ever leaves the node.
+                    </div>
+
+                    <!-- Live Activation & Audio Routing Controls -->
+                    <div style="background: #0d1017; border: 1px solid #262b38; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+                        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                            <div>
+                                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Where to Pipe / Route Audio Output</label>
+                                <select class="modal-select" id="acoustic-route-mode" style="width: 100%;" onchange="toggleAcousticRouteUi()">
+                                    <option value="browser">Browser Speakers / Headphones / Virtual Cable (WebAudio)</option>
+                                    <option value="system_audio">Direct OS Audio Sink (PulseAudio / PipeWire / ALSA / Windows)</option>
+                                    <option value="file_pipe">File / Named FIFO / External Pipe Command (| cmd)</option>
+                                    <option value="loopback">DSP Audio Loopback Self-Test (Modulate → Demodulate)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Optional Private Link Passphrase (blank = Swarm AEAD Key)</label>
+                                <input type="password" class="modal-input" id="acoustic-link-passphrase" placeholder="Leave blank for standard encrypted swarm" style="width: 100%;">
+                            </div>
+                        </div>
+
+                        <div id="acoustic-route-browser-wrap" style="display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; margin-bottom: 8px;">
+                            <div>
+                                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Output Speaker / Virtual Cable (TX)</label>
+                                <select class="modal-select" id="acoustic-browser-out" style="width: 100%;">
+                                    <option value="">Browser Default Output</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Input Mic / Line-In / Virtual Cable (RX)</label>
+                                <select class="modal-select" id="acoustic-browser-in" style="width: 100%;">
+                                    <option value="">Browser Default Microphone</option>
+                                </select>
+                            </div>
+                            <button type="button" class="modal-btn cancel" style="font-size: 11px;" onclick="refreshBrowserAudioDevices()">🔄 Devices</button>
+                        </div>
+
+                        <div id="acoustic-route-system-wrap" class="auth-hidden" style="display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; margin-bottom: 8px;">
+                            <div>
+                                <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">OS Audio Output Sink</label>
+                                <select class="modal-select" id="acoustic-os-sink" style="width: 100%;">
+                                    <option value="">System Default Audio Output</option>
+                                </select>
+                            </div>
+                            <button type="button" class="modal-btn cancel" style="font-size: 11px;" onclick="loadOsAudioSinks()">🔄 Sinks</button>
+                        </div>
+
+                        <div id="acoustic-route-pipe-wrap" class="auth-hidden" style="margin-bottom: 8px;">
+                            <label style="display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">WAV File Path, Named FIFO, or Pipe Command (prefix with <code>|</code>)</label>
+                            <input type="text" class="modal-input" id="acoustic-pipe-target" value="/tmp/pirate-radio-bell202.wav" placeholder="/tmp/pirate-modem.wav or | aplay -D hw:1,0" style="width: 100%;">
+                        </div>
+
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            <button type="button" class="modal-btn confirm" style="font-size: 12px; background: #23a55a;" onclick="activateLiveAcousticModem()">⚡ Activate Live Voice-Modem</button>
+                            <button type="button" class="modal-btn cancel" id="btn-acoustic-deactivate" style="font-size: 12px;" onclick="deactivateLiveAcousticModem()">⏹ Deactivate</button>
+                            <button type="button" class="modal-btn cancel" style="font-size: 12px; border: 1px solid rgba(240,178,50,0.45); color: #f8d486;" onclick="sendAcousticTestBurst()">🔊 Send Encrypted Test Burst &amp; Verify</button>
+                            <label style="font-size: 11px; color: #fff; display: flex; align-items: center; gap: 5px; margin-left: auto; cursor: pointer;">
+                                <input type="checkbox" id="acoustic-monitor-audible" checked> Hear live TX bursts
+                            </label>
+                        </div>
+                        <div id="acoustic-live-status" style="font-size: 11px; color: var(--text-muted); margin-top: 6px;"></div>
+                    </div>
+
+                    <!-- Manual Message Modulator & RX Decoder -->
                     <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
-                        <input type="text" class="modal-input" id="acoustic-tx-text" placeholder="Type message to transmit as Bell 202 AFSK audio..." style="flex: 1; min-width: 220px;">
-                        <select class="modal-select" id="acoustic-tx-baud" style="width: 155px;">
+                        <input type="text" class="modal-input" id="acoustic-tx-text" placeholder="Type message to modulate as AEAD-encrypted Bell 202 AFSK audio..." style="flex: 1; min-width: 220px;">
+                        <select class="modal-select" id="acoustic-tx-baud" style="width: 165px;">
                             <option value="1200">1200 baud (Bell 202)</option>
                             <option value="300">300 baud (Noisy POTS)</option>
                         </select>
@@ -4885,7 +5166,7 @@
                     </div>
 
                     <div style="border-top: 1px solid #262a35; padding-top: 10px; margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                        <button type="button" class="modal-btn" id="btn-acoustic-mic" style="background: rgba(35, 165, 90, 0.2); border: 1px solid rgba(35, 165, 90, 0.55); color: #8bf3b3; font-size: 12px;" onclick="toggleAcousticMicListen()">🎙️ Listen on Mic</button>
+                        <button type="button" class="modal-btn" id="btn-acoustic-mic" style="background: rgba(35, 165, 90, 0.2); border: 1px solid rgba(35, 165, 90, 0.55); color: #8bf3b3; font-size: 12px;" onclick="toggleAcousticMicListen()">🎙️ Listen on Selected Mic</button>
                         <button type="button" class="modal-btn" style="background: var(--bg-hover); color: #fff; font-size: 12px;" onclick="document.getElementById('acoustic-wav-file').click()">📁 Decode .wav File</button>
                         <input type="file" id="acoustic-wav-file" accept=".wav,audio/wav" style="display: none;" onchange="decodeUploadedAcousticWav(event)">
                         <span id="acoustic-rx-status" style="font-size: 12px; color: var(--text-muted);"></span>
@@ -6103,15 +6384,47 @@
                 voiceChannels.forEach(c => {
                     const item = document.createElement('div');
                     item.className = 'channel-item' + (c.id === currentChannelId ? ' active' : '');
+                    const roomKey = 'call_' + currentSpaceId + '_' + c.id;
+                    const roomUsers = (voiceRoomsRoster && voiceRoomsRoster[roomKey]) ? voiceRoomsRoster[roomKey] : [];
+                    const countBadge = roomUsers.length > 0
+                        ? `<span style="font-size:10px; font-weight:700; color:#23a55a; background:rgba(35,165,90,0.16); padding:1px 6px; border-radius:99px;">${roomUsers.length}</span>`
+                        : '';
                     item.innerHTML = `
                         <div style="display: flex; align-items: center; gap: 6px; overflow: hidden; flex: 1;">
                             <svg viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
                             <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${c.name}</span>
                         </div>
+                        ${countBadge}
                         ${canEdit ? `<button class="ch-gear-btn" onclick="event.stopPropagation(); openChannelSettings('${c.id}')" title="Channel Settings">⚙️</button>` : ''}
                     `;
                     item.onclick = () => selectChannel(c.id, 'voice', c.name, c.topic);
                     treeEl.appendChild(item);
+
+                    if (roomUsers.length > 0) {
+                        const listWrap = document.createElement('div');
+                        listWrap.style.cssText = 'display:flex; flex-direction:column; gap:2px; padding:2px 6px 6px 26px;';
+                        roomUsers.forEach(u => {
+                            const row = document.createElement('div');
+                            row.style.cssText = 'display:flex; align-items:center; gap:6px; padding:3px 6px; border-radius:4px; font-size:12px; color:#dbdee1; cursor:pointer;';
+                            row.onmouseenter = () => row.style.background = 'rgba(255,255,255,0.06)';
+                            row.onmouseleave = () => row.style.background = 'transparent';
+                            row.onclick = (ev) => {
+                                ev.stopPropagation();
+                                openUserProfileFlyout(u.handle);
+                            };
+                            const avInitial = (u.handle || '?').replace(/^@/, '').charAt(0).toUpperCase();
+                            let avUrl = u.avatar || '';
+                            if (avUrl && !avUrl.startsWith('/') && !avUrl.startsWith('http')) avUrl = `/blob/${avUrl}`;
+                            const ringColor = u.speaking ? '#23a55a' : 'transparent';
+                            const avHtml = avUrl
+                                ? `<img src="${avUrl}" style="width:18px;height:18px;border-radius:50%;object-fit:cover;border:2px solid ${ringColor};">`
+                                : `<span style="width:18px;height:18px;border-radius:50%;background:var(--brand);color:#fff;font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;border:2px solid ${ringColor};">${escapeHtml(avInitial)}</span>`;
+                            const badges = `${u.audio === false ? '🔇' : ''}${u.video ? '📹' : ''}${u.screen ? '🖥️' : ''}`;
+                            row.innerHTML = `${avHtml}<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(u.handle)}</span><span style="font-size:11px;opacity:0.85;">${badges}</span>`;
+                            listWrap.appendChild(row);
+                        });
+                        treeEl.appendChild(listWrap);
+                    }
                 });
             }
         }
@@ -6269,9 +6582,10 @@
                     const animClass = memberAnim ? ` anim-${memberAnim}` : '';
                     const memberColorStyle = memberAnim ? '' : `color: ${g.role.color || '#fff'};`;
 
-                    const avatarHtml = avatarUrl
-                        ? `<img src="${avatarUrl}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`
-                        : initial;
+                    const safeAv = safeMediaUrl(avatarUrl);
+                    const avatarHtml = safeAv
+                        ? `<img src="${safeAv}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`
+                        : escapeHtml(initial);
                     card.innerHTML = `
                         <div class="member-avatar ${isBot ? 'bot' : ''}">
                             ${avatarHtml}
@@ -6279,13 +6593,13 @@
                         </div>
                         <div class="member-info">
                             <div class="member-name${animClass}" style="${memberColorStyle} ${fontStyle}">
-                                ${m.member_handle}
+                                ${escapeHtml(m.member_handle)}
                                 ${isBot ? '<span class="badge bot">[BOT]</span>' : ''}
                             </div>
-                            <div class="member-role-tag">${m.custom_status || g.role.name}</div>
+                            <div class="member-role-tag">${escapeHtml(m.custom_status || g.role.name)}</div>
                         </div>
                     `;
-                    card.onclick = () => openUserProfileFlyout(cleanHandle, g.role);
+                    card.onclick = () => openUserProfileFlyout(m, g.role);
                     memberSidebar.appendChild(card);
                 });
             });
@@ -6358,9 +6672,10 @@
                 if (avatarUrl && !avatarUrl.startsWith('/') && !avatarUrl.startsWith('http')) {
                     avatarUrl = `/blob/${avatarUrl}`;
                 }
-                const avatarContent = avatarUrl
-                    ? `<img src="${avatarUrl}" class="msg-avatar-img" alt="${escapeHtml(cleanAuthor)}">`
-                    : initial;
+                const safeMsgAv = safeMediaUrl(avatarUrl);
+                const avatarContent = safeMsgAv
+                    ? `<img src="${safeMsgAv}" class="msg-avatar-img" alt="${escapeHtml(cleanAuthor)}">`
+                    : escapeHtml(initial);
 
                 let mediaHtml = '';
                 if (m.attachment) {
@@ -6440,12 +6755,12 @@
                         <button class="action-dock-btn" onclick="togglePinMessage('${m.id}', ${m.is_pinned})" title="${m.is_pinned ? 'Unpin' : 'Pin'}">📌</button>
                         <button class="action-dock-btn" onclick="deleteMessage('${m.id}')" title="Delete Message">🗑️</button>
                     </div>
-                    <div class="msg-avatar ${isAnon ? 'anon' : ''} ${isBot ? 'bot' : ''}" ${isAnon || isBot ? '' : `data-user-handle="${escapeHtml(cleanAuthor)}" onclick="openUserProfileFlyout('${escapeHtml(cleanAuthor)}')" title="View @${escapeHtml(cleanAuthor)}'s profile"`}>
+                    <div class="msg-avatar ${isAnon ? 'anon' : ''} ${isBot ? 'bot' : ''}" ${isAnon || isBot ? '' : `data-user-handle="${escapeHtml(cleanAuthor)}" onclick="openUserProfileFlyout({handle:'${escapeHtml(cleanAuthor)}',pubkey:'${escapeHtml(m.author_pubkey || '')}'})" title="View @${escapeHtml(cleanAuthor)}'s profile"`}>
                         ${avatarContent}
                     </div>
                     <div class="msg-content-wrap">
                         <div class="msg-meta">
-                            <span class="msg-author${authorAnimClass}" style="${authorColorStyle} ${authorFontStyle}" ${isAnon || isBot ? '' : `data-user-handle="${escapeHtml(cleanAuthor)}" onclick="openUserProfileFlyout('${escapeHtml(cleanAuthor)}')" title="View @${escapeHtml(cleanAuthor)}'s profile"`}>
+                            <span class="msg-author${authorAnimClass}" style="${authorColorStyle} ${authorFontStyle}" ${isAnon || isBot ? '' : `data-user-handle="${escapeHtml(cleanAuthor)}" onclick="openUserProfileFlyout({handle:'${escapeHtml(cleanAuthor)}',pubkey:'${escapeHtml(m.author_pubkey || '')}'})" title="View @${escapeHtml(cleanAuthor)}'s profile"`}>
                                 ${escapeHtml(author)}
                             </span>
                             ${badge}
@@ -8371,12 +8686,14 @@
         // --- USER PROFILE FLYOUT & MEMBER ACTIONS ---
         async function openUserProfileFlyout(handleOrObj, role) {
             let handle = '';
+            let pubkey = '';
             if (typeof handleOrObj === 'string') {
                 handle = handleOrObj.replace(/^@/, '');
             } else if (handleOrObj && typeof handleOrObj === 'object') {
-                handle = (handleOrObj.member_handle || handleOrObj.handle || 'user').replace(/^@/, '');
+                handle = (handleOrObj.member_handle || handleOrObj.handle || '').replace(/^@/, '');
+                pubkey = (handleOrObj.member_pubkey || handleOrObj.pubkey || handleOrObj.node_id || '').trim();
             }
-            if (!handle || handle === 'RadioBot' || handle.includes('Bot')) return;
+            if ((!handle && !pubkey) || handle === 'RadioBot' || handle.includes('Bot')) return;
 
             const modal = document.getElementById('modal-user-profile');
             const nameEl = document.getElementById('profile-flyout-name');
@@ -8388,7 +8705,10 @@
             const friendBtn = document.getElementById('btn-profile-friend-toggle');
             const domainsEl = document.getElementById('profile-flyout-domains');
 
-            nameEl.textContent = '@' + handle;
+            const displayLabel = handle || (pubkey ? pubkey.substring(0, 12) : 'operator');
+            nameEl.textContent = '@' + displayLabel;
+            nameEl.className = 'profile-flyout-name';
+            nameEl.style.fontFamily = '';
             const applyFlyoutBadge = (p) => {
                 if (!p) return;
                 const fName = p.custom_font || '';
@@ -8398,10 +8718,11 @@
                 nameEl.className = 'profile-flyout-name' + (fAnim ? ` anim-${fAnim}` : '');
                 nameEl.style.fontFamily = fName ? `'${escapeHtml(fName)}', sans-serif` : '';
             };
-            const cachedP = (handle === LOCAL_HANDLE && currentUserProfile) ? currentUserProfile : (profileCache[handle] || profileCache['@' + handle]);
+            const isLocalMatch = (handle && LOCAL_HANDLE && handle.toLowerCase() === LOCAL_HANDLE.toLowerCase());
+            const cachedP = isLocalMatch && currentUserProfile ? currentUserProfile : (profileCache[pubkey] || profileCache[handle] || profileCache['@' + handle]);
             applyFlyoutBadge(cachedP);
 
-            const initial = handle.charAt(0).toUpperCase();
+            const initial = displayLabel.charAt(0).toUpperCase();
             avatarEl.textContent = initial;
             pkEl.textContent = 'Querying node...';
             bioEl.textContent = 'Loading sovereign profile...';
@@ -8410,29 +8731,34 @@
             rolesEl.innerHTML = role ? `<span class="badge" style="background:${escapeHtml(role.color || '#5865f2')};color:#fff;">${escapeHtml(role.name)}</span>` : '';
 
             try {
-                const isPubkeyHex = /^[0-9a-fA-F]{64}$/.test(handle);
-                const queryParam = isPubkeyHex
-                    ? `pubkey=${encodeURIComponent(handle)}`
+                const isPubkeyHex = /^[0-9a-fA-F]{64}$/.test(pubkey || handle);
+                const targetPk = /^[0-9a-fA-F]{64}$/.test(pubkey) ? pubkey : (/^[0-9a-fA-F]{64}$/.test(handle) ? handle : '');
+                const queryParam = isPubkeyHex && targetPk
+                    ? `pubkey=${encodeURIComponent(targetPk)}`
                     : `handle=${encodeURIComponent(handle)}`;
                 const res = await fetch(`/api/profile?${queryParam}`);
                 const prof = await res.json();
                 if (prof) {
-                    if (prof.handle) {
-                        nameEl.textContent = '@' + prof.handle.replace(/^@/, '');
-                    }
+                    const resolvedHandle = (prof.handle || displayLabel).replace(/^@/, '');
+                    nameEl.textContent = '@' + resolvedHandle;
                     applyFlyoutBadge(prof);
-                    profileCache[handle] = prof;
-                    profileCache['@' + handle] = prof;
+                    if (prof.found !== false) {
+                        profileCache[resolvedHandle] = prof;
+                        profileCache['@' + resolvedHandle] = prof;
+                        if (prof.node_id) profileCache[prof.node_id] = prof;
+                    }
 
                     if (prof.avatar) {
                         let avUrl = prof.avatar;
                         if (!avUrl.startsWith('/') && !avUrl.startsWith('http')) avUrl = `/blob/${avUrl}`;
                         avatarEl.innerHTML = `<img src="${avUrl}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+                    } else {
+                        avatarEl.textContent = resolvedHandle.charAt(0).toUpperCase();
                     }
-                    const pk = prof.node_id || '';
-                    pkEl.textContent = pk.length > 16 ? (pk.substring(0, 8) + '...' + pk.substring(pk.length - 8)) : pk;
+                    const pk = prof.node_id || targetPk || '';
+                    pkEl.textContent = pk ? (pk.length > 16 ? (pk.substring(0, 8) + '...' + pk.substring(pk.length - 8)) : pk) : 'Key not yet synced from swarm';
                     pkEl.dataset.fullPk = pk;
-                    bioEl.textContent = prof.bio || prof.custom_status || 'No bio or custom status set.';
+                    bioEl.textContent = prof.bio || prof.custom_status || (prof.found === false ? 'Profile not synced yet — will populate automatically once this peer gossips.' : 'No bio or custom status set.');
 
                     // Render Domains
                     if (prof.domains && prof.domains.length > 0) {
@@ -8449,8 +8775,8 @@
                         domainsEl.innerHTML = '<div style="font-size: 12px; color: var(--text-muted); font-style: italic; padding: 4px 0;">No public domains published.</div>';
                     }
 
-                    // Is Self check
-                    if (prof.is_self) {
+                    // Is Self or missing key check
+                    if (prof.is_self || !pk) {
                         dmBtn.style.display = 'none';
                         friendBtn.style.display = 'none';
                     } else {
@@ -8459,7 +8785,7 @@
 
                         dmBtn.onclick = () => {
                             modal.classList.remove('open');
-                            startDmWithPeer(pk, handle);
+                            startDmWithPeer(pk, resolvedHandle);
                         };
 
                         const isFriend = prof.is_friend;
@@ -8475,10 +8801,10 @@
                                 await fetch('/api/friends/add', {
                                     method: 'POST',
                                     headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ handle, pubkey: pk })
+                                    body: JSON.stringify({ handle: resolvedHandle, pubkey: pk })
                                 });
                             }
-                            openUserProfileFlyout(handle, role);
+                            openUserProfileFlyout({ handle: resolvedHandle, pubkey: pk }, role);
                             loadFriends();
                         };
                     }
@@ -9042,20 +9368,24 @@
             }
         }
 
-        function applyPlankConnectPreset(name, port) {
+        function applyPlankConnectPreset(name, port, proto) {
             const nameEl = document.getElementById('plank-tunnel-name');
             const rPortEl = document.getElementById('plank-tunnel-remote-port');
             const lPortEl = document.getElementById('plank-tunnel-local-port');
+            const protoEl = document.getElementById('plank-tunnel-proto');
             if (nameEl) nameEl.value = `${name} Bridge`;
             if (rPortEl) rPortEl.value = port;
             if (lPortEl) lPortEl.value = port;
+            if (protoEl && proto) protoEl.value = proto;
         }
 
-        function applyPlankHostPreset(name, port) {
+        function applyPlankHostPreset(name, port, proto) {
             const nameEl = document.getElementById('plank-expose-name');
             const portEl = document.getElementById('plank-expose-port');
+            const protoEl = document.getElementById('plank-expose-proto');
             if (nameEl) nameEl.value = name;
             if (portEl) portEl.value = port;
+            if (protoEl && proto) protoEl.value = proto;
         }
 
         async function loadFriends() {
@@ -9079,6 +9409,18 @@
             } catch (_) {}
         }
 
+        function safeMediaUrl(raw) {
+            const u = String(raw || '').trim();
+            if (!u) return '';
+            if (u.startsWith('/blob/') || u.startsWith('https://') || u.startsWith('http://')) {
+                return escapeHtml(u);
+            }
+            if (/^[0-9a-fA-F]{64}$/.test(u)) {
+                return `/blob/${u}`;
+            }
+            return '';
+        }
+
         function renderDmSidebarPeers() {
             const listEl = document.getElementById('dm-conversations-list');
             if (!listEl) return;
@@ -9087,17 +9429,17 @@
                 const item = document.createElement('div');
                 const isAct = activeDmPeer && activeDmPeer.pubkey === p.peer_pubkey;
                 item.className = 'dm-peer-item' + (isAct ? ' active' : '');
-                const initial = p.peer_handle ? p.peer_handle.charAt(0).toUpperCase() : '?';
+                const initial = escapeHtml(p.peer_handle ? p.peer_handle.charAt(0).toUpperCase() : '?');
                 item.innerHTML = `
                     <div class="dm-peer-avatar">
                         ${initial}
                         <div class="dm-status-dot"></div>
                     </div>
                     <div style="flex: 1; overflow: hidden;">
-                        <div style="font-size: 13px; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${p.peer_handle}</div>
-                        <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${p.last_message || 'Direct Message'}</div>
+                        <div style="font-size: 13px; font-weight: 600; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(p.peer_handle || '')}</div>
+                        <div style="font-size: 11px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(p.last_message || 'Direct Message')}</div>
                     </div>
-                    ${p.unread_count > 0 ? `<span class="dm-unread-badge" style="position: static; margin-left: auto;">${p.unread_count}</span>` : ''}
+                    ${p.unread_count > 0 ? `<span class="dm-unread-badge" style="position: static; margin-left: auto;">${Number(p.unread_count)}</span>` : ''}
                 `;
                 item.onclick = () => selectDmPeer(p.peer_pubkey, p.peer_handle);
                 listEl.appendChild(item);
@@ -9176,11 +9518,11 @@
 
                 html += `
                     <div class="msg-row" style="padding: 8px 16px;">
-                        <div class="msg-avatar" style="background: ${isMe ? 'var(--brand)' : '#2b2d31'};">${initial}</div>
+                        <div class="msg-avatar" style="background: ${isMe ? 'var(--brand)' : '#2b2d31'};">${escapeHtml(initial)}</div>
                         <div class="msg-content-wrap">
                             <div class="msg-meta">
-                                <span class="msg-author" style="color: ${isMe ? 'var(--brand)' : '#fff'};">${author}</span>
-                                <span class="msg-time">${timeStr}</span>
+                                <span class="msg-author" style="color: ${isMe ? 'var(--brand)' : '#fff'};">${escapeHtml(author || '')}</span>
+                                <span class="msg-time">${escapeHtml(timeStr)}</span>
                             </div>
                             <div class="msg-text">${formatMessageContent(m.content)}</div>
                             ${mediaHtml}
@@ -9259,9 +9601,10 @@
                 if (!avatarUrl) {
                     fetchProfileForCache(cleanHandle);
                 }
-                const avatarHtml = avatarUrl
-                    ? `<img src="${avatarUrl}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`
-                    : initial;
+                const safeAv = safeMediaUrl(avatarUrl);
+                const avatarHtml = safeAv
+                    ? `<img src="${safeAv}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`
+                    : escapeHtml(initial);
 
                 html += `
                     <div class="friend-row" data-user-handle="${escapeHtml(cleanHandle)}">
@@ -9473,6 +9816,7 @@
         };
 
         // --- 4. WEBRTC P2P MESH VOICE / VIDEO / SCREEN SHARING & TELEMETRY ENGINE ---
+        let localRawMicStream = null;
         let localMediaStream = null;
         let localCameraStream = null;
         let localScreenStream = null;
@@ -9480,18 +9824,27 @@
         let isCameraOn = false;
         let isScreenSharing = false;
         let isDeafened = false;
+        let isLocalSpeaking = false;
         let currentVoiceRoom = null;
+        let localVoiceSessionId = '';
         let activeVoiceChannelInfo = null;
-        let voicePeers = {}; // peerHandle map
+        let voicePeers = {}; // peerHandle -> { pc, polite, makingOffer, ignoreOffer, pendingCandidates, sessionId, lastSeen, metadata, stream, audioEl }
+        let voiceRoomsRoster = {}; // roomId -> [{ handle, avatar, video, audio, screen, speaking }]
         let voicePresenceTimer = null;
         let voicePollTimer = null;
         let adaptiveInterval = null;
+        let vadRafId = null;
         let lastVoiceSignalTime = 0;
         let roomCoordinator = null;
         let audioContext = null;
         let localAnalyser = null;
         let audioGainNode = null;
         let audioFilterNode = null;
+        let vadGateNode = null;
+        let vadGateEnabled = true;
+        let vadThresholdDb = -45;
+        let vadGateOpen = false;
+        let lastSpeechDetectedMs = 0;
 
         // User Media & Telemetry Settings
         let userAudioDeviceId = '';
@@ -9604,15 +9957,26 @@
                 audioGainNode = audioContext.createGain();
                 audioGainNode.gain.value = userVoiceGain;
 
+                // Tap analyser BEFORE the noise gate so we detect speech even while gate is shut
                 localAnalyser = audioContext.createAnalyser();
-                localAnalyser.fftSize = 256;
+                localAnalyser.fftSize = 512;
+
+                vadGateNode = audioContext.createGain();
+                vadGateOpen = !vadGateEnabled;
+                vadGateNode.gain.value = vadGateOpen ? 1.0 : 0.0;
 
                 const dest = audioContext.createMediaStreamDestination();
 
                 src.connect(audioFilterNode);
                 audioFilterNode.connect(audioGainNode);
-                audioGainNode.connect(dest);
                 audioGainNode.connect(localAnalyser);
+                audioGainNode.connect(vadGateNode);
+                vadGateNode.connect(dest);
+
+                // Start muted at track level when VAD gate is active so zero Opus dead-air frames transmit
+                if (vadGateEnabled) {
+                    dest.stream.getAudioTracks().forEach(t => { t.enabled = false; });
+                }
 
                 startSpeakingDetection();
                 return dest.stream;
@@ -9623,24 +9987,93 @@
         }
 
         function startSpeakingDetection() {
+            if (vadRafId) cancelAnimationFrame(vadRafId);
             if (!localAnalyser) return;
-            const dataArray = new Uint8Array(localAnalyser.frequencyBinCount);
+            const floatBuf = new Float32Array(localAnalyser.fftSize);
+            let prevSpeaking = false;
+
             function pollSpeaking() {
-                if (!currentVoiceRoom) return;
-                if (localAnalyser && !isMicMuted) {
-                    localAnalyser.getByteFrequencyData(dataArray);
-                    let sum = 0;
-                    for (let i = 0; i < dataArray.length; i++) sum += dataArray[i];
-                    const avg = sum / dataArray.length;
-                    const localTile = document.getElementById('tile-local');
-                    if (localTile) {
-                        if (avg > 18) localTile.classList.add('speaking');
-                        else localTile.classList.remove('speaking');
+                if (!currentVoiceRoom || !localAnalyser) {
+                    vadRafId = null;
+                    return;
+                }
+                localAnalyser.getFloatTimeDomainData(floatBuf);
+                let sumSq = 0;
+                for (let i = 0; i < floatBuf.length; i++) {
+                    const s = floatBuf[i];
+                    sumSq += s * s;
+                }
+                const rms = Math.sqrt(sumSq / floatBuf.length);
+                const db = rms > 1e-6 ? 20 * Math.log10(rms) : -100;
+
+                // Update live Settings input meter if open
+                const meterEl = document.getElementById('vad-live-meter');
+                if (meterEl) {
+                    const pct = Math.max(0, Math.min(100, ((db + 70) / 60) * 100));
+                    meterEl.style.width = pct.toFixed(1) + '%';
+                    meterEl.style.background = db >= vadThresholdDb ? '#23a55a' : '#5865f2';
+                }
+
+                const nowMs = Date.now();
+                const ctxNow = audioContext ? audioContext.currentTime : 0;
+
+                if (isMicMuted) {
+                    isLocalSpeaking = false;
+                    if (vadGateOpen) {
+                        vadGateOpen = false;
+                        if (vadGateNode) vadGateNode.gain.setTargetAtTime(0.0, ctxNow, 0.015);
+                    }
+                    if (localMediaStream) {
+                        localMediaStream.getAudioTracks().forEach(t => { if (t.enabled) t.enabled = false; });
+                    }
+                } else if (!vadGateEnabled) {
+                    isLocalSpeaking = db >= vadThresholdDb;
+                    if (!vadGateOpen) {
+                        vadGateOpen = true;
+                        if (vadGateNode) vadGateNode.gain.setTargetAtTime(1.0, ctxNow, 0.01);
+                    }
+                    if (localMediaStream) {
+                        localMediaStream.getAudioTracks().forEach(t => { if (!t.enabled) t.enabled = true; });
+                    }
+                } else {
+                    if (db >= vadThresholdDb) {
+                        lastSpeechDetectedMs = nowMs;
+                        isLocalSpeaking = true;
+                        if (!vadGateOpen) {
+                            vadGateOpen = true;
+                            if (localMediaStream) {
+                                localMediaStream.getAudioTracks().forEach(t => { t.enabled = true; });
+                            }
+                            if (vadGateNode) vadGateNode.gain.setTargetAtTime(1.0, ctxNow, 0.008);
+                        }
+                    } else if (vadGateOpen && (nowMs - lastSpeechDetectedMs) > 380) {
+                        vadGateOpen = false;
+                        isLocalSpeaking = false;
+                        if (vadGateNode) vadGateNode.gain.setTargetAtTime(0.0, ctxNow, 0.025);
+                        // Disable outgoing audio track after smooth fade-out so ZERO dead-air Opus frames transmit
+                        setTimeout(() => {
+                            if (!vadGateOpen && vadGateEnabled && localMediaStream) {
+                                localMediaStream.getAudioTracks().forEach(t => { t.enabled = false; });
+                            }
+                        }, 90);
+                    } else if (!vadGateOpen) {
+                        isLocalSpeaking = false;
                     }
                 }
-                requestAnimationFrame(pollSpeaking);
+
+                const localTile = document.getElementById('tile-local');
+                if (localTile) {
+                    if (isLocalSpeaking && !isMicMuted) localTile.classList.add('speaking');
+                    else localTile.classList.remove('speaking');
+                }
+                if (prevSpeaking !== isLocalSpeaking) {
+                    prevSpeaking = isLocalSpeaking;
+                    sendPresenceSignal();
+                }
+
+                vadRafId = requestAnimationFrame(pollSpeaking);
             }
-            requestAnimationFrame(pollSpeaking);
+            vadRafId = requestAnimationFrame(pollSpeaking);
         }
 
         function updateVideoAppearance() {
@@ -9670,11 +10103,17 @@
                 } else {
                     newParams = newParams.replace(/maxaveragebitrate=\d+/, `maxaveragebitrate=${bitrate}`);
                 }
+                if (!newParams.includes('useinbandfec')) {
+                    newParams += ';useinbandfec=1';
+                }
                 if (bitrate >= 256000) {
                     // Audiophile / Lossless Studio Mode
                     if (!newParams.includes('stereo=1')) newParams += ';stereo=1;sprop-stereo=1';
                     if (!newParams.includes('cbr=1')) newParams += ';cbr=1';
-                    newParams += ';usedtx=0'; // Keep stream continuous for music
+                    newParams = newParams.replace(/;usedtx=\d/g, '') + ';usedtx=0';
+                } else {
+                    // Enable Opus Discontinuous Transmission (DTX) so silence never transmits dead-air hiss
+                    newParams = newParams.replace(/;usedtx=\d/g, '') + ';usedtx=1';
                 }
                 return `a=fmtp:111 ${newParams}`;
             });
@@ -9694,9 +10133,60 @@
             document.getElementById('modal-settings').classList.add('open');
         }
 
+        function cleanupVoicePeer(peerHandle) {
+            const peer = voicePeers[peerHandle];
+            if (!peer) return;
+            if (peer.pc) {
+                try {
+                    peer.pc.onicecandidate = null;
+                    peer.pc.ontrack = null;
+                    peer.pc.onnegotiationneeded = null;
+                    peer.pc.onconnectionstatechange = null;
+                    peer.pc.oniceconnectionstatechange = null;
+                    peer.pc.close();
+                } catch (_) {}
+            }
+            if (peer.audioEl) {
+                try {
+                    peer.audioEl.pause();
+                    peer.audioEl.srcObject = null;
+                    peer.audioEl.remove();
+                } catch (_) {}
+            }
+            const spotTag = document.getElementById('voice-spotlight-tag');
+            if (spotTag && spotTag.textContent.includes(`@${peerHandle}`)) {
+                const spot = document.getElementById('voice-spotlight');
+                if (spot) spot.style.display = 'none';
+            }
+            delete voicePeers[peerHandle];
+        }
+
+        async function pollVoiceRoomsSidebar() {
+            try {
+                const res = await fetch('/api/voice/rooms');
+                if (!res.ok) return;
+                const data = await res.json();
+                const nextRooms = (data && data.rooms) ? data.rooms : {};
+                const prevJson = JSON.stringify(voiceRoomsRoster);
+                const nextJson = JSON.stringify(nextRooms);
+                if (prevJson !== nextJson) {
+                    voiceRoomsRoster = nextRooms;
+                    renderChannels();
+                }
+            } catch (_) {}
+        }
+
         async function joinVoiceChannel() {
             const roomId = 'call_' + currentSpaceId + '_' + currentChannelId;
+            // Always cleanly leave any previous voice channel before switching rooms
+            if (currentVoiceRoom) {
+                await leaveVoiceChannel(true);
+            }
+
             currentVoiceRoom = roomId;
+            localVoiceSessionId = Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+            // Pull recent 8s of room presence without replaying ancient offers/byes from past calls
+            lastVoiceSignalTime = Math.max(0, Date.now() - 8000);
             activeVoiceChannelInfo = {
                 id: currentChannelId,
                 name: document.getElementById('topbar-name').textContent,
@@ -9754,32 +10244,44 @@
                     audio: audioConstraints,
                     video: false
                 });
+                localRawMicStream = rawStream;
                 localMediaStream = applyVoiceEffects(rawStream);
             } catch (e) {
                 console.warn("Microphone access failed or listener-only mode:", e);
+                localRawMicStream = null;
                 localMediaStream = new MediaStream();
             }
 
             renderVoiceGrid();
             startVoiceMeshSignaling();
             startAdaptiveBitrateMonitor();
+            pollVoiceRoomsSidebar();
             showVoiceToast(`Connected to #${activeVoiceChannelInfo.name}`);
         }
 
-        async function leaveVoiceChannel() {
+        async function leaveVoiceChannel(silent = false) {
             if (!currentVoiceRoom) return;
+            const leavingRoom = currentVoiceRoom;
+            const leavingSession = localVoiceSessionId;
             try {
-                await sendVoiceSignal('*', 'bye', { handle: LOCAL_HANDLE });
+                await sendVoiceSignal('*', 'bye', {
+                    handle: LOCAL_HANDLE,
+                    session_id: leavingSession
+                });
             } catch (_) {}
 
             if (voicePresenceTimer) clearInterval(voicePresenceTimer);
             if (voicePollTimer) clearInterval(voicePollTimer);
             if (adaptiveInterval) clearInterval(adaptiveInterval);
+            if (vadRafId) cancelAnimationFrame(vadRafId);
             voicePresenceTimer = null;
             voicePollTimer = null;
             adaptiveInterval = null;
+            vadRafId = null;
+            isLocalSpeaking = false;
+            vadGateOpen = false;
 
-            stopScreenShare();
+            stopScreenShare(true);
             if (localCameraStream) {
                 localCameraStream.getTracks().forEach(t => t.stop());
                 localCameraStream = null;
@@ -9788,23 +10290,33 @@
                 localMediaStream.getTracks().forEach(t => t.stop());
                 localMediaStream = null;
             }
+            if (localRawMicStream) {
+                localRawMicStream.getTracks().forEach(t => t.stop());
+                localRawMicStream = null;
+            }
 
-            for (const peer of Object.values(voicePeers)) {
-                if (peer.pc) {
-                    try { peer.pc.close(); } catch (_) {}
-                }
-                if (peer.audioEl) {
-                    peer.audioEl.pause();
-                    peer.audioEl.remove();
-                }
+            for (const peerHandle of Object.keys(voicePeers)) {
+                cleanupVoicePeer(peerHandle);
             }
             voicePeers = {};
             currentVoiceRoom = null;
+            localVoiceSessionId = '';
             activeVoiceChannelInfo = null;
             roomCoordinator = null;
             isCameraOn = false;
             isMicMuted = false;
             isDeafened = false;
+
+            // Immediately remove local user from sidebar roster for instant feedback
+            if (voiceRoomsRoster && voiceRoomsRoster[leavingRoom]) {
+                voiceRoomsRoster[leavingRoom] = voiceRoomsRoster[leavingRoom].filter(
+                    u => (u.handle || '').toLowerCase() !== (LOCAL_HANDLE || '').toLowerCase()
+                );
+                if (voiceRoomsRoster[leavingRoom].length === 0) {
+                    delete voiceRoomsRoster[leavingRoom];
+                }
+                renderChannels();
+            }
 
             document.getElementById('voice-connected-dock').style.display = 'none';
             document.getElementById('voice-join-banner').style.display = 'flex';
@@ -9814,6 +10326,14 @@
             document.getElementById('btn-voice-mic').classList.remove('muted');
             document.getElementById('btn-voice-screen').classList.remove('active');
             document.getElementById('btn-voice-deafen').classList.remove('muted');
+            const micIcon = document.getElementById('icon-voice-mic');
+            const micLbl = document.getElementById('label-voice-mic');
+            if (micIcon) micIcon.textContent = '🎙️';
+            if (micLbl) micLbl.textContent = 'Mute';
+            const camIcon = document.getElementById('icon-voice-camera');
+            const camLbl = document.getElementById('label-voice-camera');
+            if (camIcon) camIcon.textContent = '📹';
+            if (camLbl) camLbl.textContent = 'Camera';
             renderVoiceGrid();
             updateLiveStreamBadge();
             const rttEl = document.getElementById('telem-rtt');
@@ -9822,8 +10342,22 @@
             if (lossEl) lossEl.textContent = '0.0%';
             const pEl = document.getElementById('telem-peers');
             if (pEl) pEl.textContent = '0';
-            showVoiceToast("Disconnected from voice channel");
+            if (!silent) showVoiceToast("Disconnected from voice channel");
         }
+
+        window.addEventListener('beforeunload', () => {
+            if (!currentVoiceRoom) return;
+            try {
+                const payload = JSON.stringify({
+                    call_id: currentVoiceRoom,
+                    from_handle: LOCAL_HANDLE,
+                    to_handle: '*',
+                    signal_type: 'bye',
+                    payload: JSON.stringify({ handle: LOCAL_HANDLE, session_id: localVoiceSessionId })
+                });
+                navigator.sendBeacon('/api/call/signal', new Blob([payload], { type: 'application/json' }));
+            } catch (_) {}
+        });
 
         function electCoordinator() {
             const now = Date.now();
@@ -9873,8 +10407,9 @@
             } else {
                 const avWrap = document.createElement('div');
                 avWrap.className = 'voice-avatar-circle';
-                if (localAvatarUrl) {
-                    avWrap.innerHTML = `<img src="${localAvatarUrl}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+                const safeLocalAv = safeMediaUrl(localAvatarUrl);
+                if (safeLocalAv) {
+                    avWrap.innerHTML = `<img src="${safeLocalAv}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
                 } else {
                     avWrap.textContent = localInitial;
                 }
@@ -9885,7 +10420,7 @@
             const localOverlay = document.createElement('div');
             localOverlay.className = 'voice-tile-overlay';
             localOverlay.innerHTML = `
-                <div style="font-weight: 600;">@${LOCAL_HANDLE} (You) ${isCoord ? '👑' : ''}</div>
+                <div style="font-weight: 600;">@${escapeHtml(LOCAL_HANDLE)} (You) ${isCoord ? '👑' : ''}</div>
                 <div class="voice-tile-badges">
                     ${isMicMuted ? '<span title="Microphone Muted">🔇</span>' : '<span title="Microphone Active">🎙️</span>'}
                     ${isCameraOn ? '<span title="Camera Active">📹</span>' : ''}
@@ -9917,8 +10452,9 @@
                 } else {
                     const avWrap = document.createElement('div');
                     avWrap.className = 'voice-avatar-circle';
-                    if (peerAvatarUrl) {
-                        avWrap.innerHTML = `<img src="${peerAvatarUrl}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
+                    const safePeerAv = safeMediaUrl(peerAvatarUrl);
+                    if (safePeerAv) {
+                        avWrap.innerHTML = `<img src="${safePeerAv}" style="width:100%;height:100%;border-radius:50%;object-fit:cover;">`;
                     } else {
                         avWrap.textContent = peerInitial;
                     }
@@ -9933,7 +10469,7 @@
                 const overlay = document.createElement('div');
                 overlay.className = 'voice-tile-overlay';
                 overlay.innerHTML = `
-                    <div style="font-weight: 600;">@${peerHandle} ${peerCoord ? '👑' : ''}</div>
+                    <div style="font-weight: 600;">@${escapeHtml(peerHandle)} ${peerCoord ? '👑' : ''}</div>
                     <div class="voice-tile-badges">
                         ${peerMuted ? '<span title="Muted">🔇</span>' : '<span>🎙️</span>'}
                         ${peerCam ? '<span title="Video Active">📹</span>' : ''}
@@ -9969,38 +10505,56 @@
             if (!currentVoiceRoom) return;
             await sendVoiceSignal('*', 'presence', {
                 handle: LOCAL_HANDLE,
+                session_id: localVoiceSessionId,
                 avatar: currentUserProfile && currentUserProfile.avatar ? currentUserProfile.avatar : '',
                 video: isCameraOn,
                 audio: !isMicMuted,
-                screen: isScreenSharing
+                screen: isScreenSharing,
+                speaking: isLocalSpeaking && !isMicMuted
             });
         }
 
         function startVoiceMeshSignaling() {
             sendPresenceSignal();
+            pollVoiceSignals();
             if (voicePresenceTimer) clearInterval(voicePresenceTimer);
-            voicePresenceTimer = setInterval(sendPresenceSignal, 2800);
+            voicePresenceTimer = setInterval(sendPresenceSignal, 2500);
 
             if (voicePollTimer) clearInterval(voicePollTimer);
-            voicePollTimer = setInterval(pollVoiceSignals, 1400);
+            voicePollTimer = setInterval(pollVoiceSignals, 900);
         }
 
+        let voicePollInFlight = false;
         async function pollVoiceSignals() {
-            if (!currentVoiceRoom) return;
+            if (!currentVoiceRoom || voicePollInFlight) return;
+            voicePollInFlight = true;
+            const activeRoomSnapshot = currentVoiceRoom;
             try {
-                const res = await fetch(`/api/call/poll?call_id=${encodeURIComponent(currentVoiceRoom)}&handle=${encodeURIComponent(LOCAL_HANDLE)}&since=${lastVoiceSignalTime}`);
-                if (!res.ok) return;
+                const res = await fetch(`/api/call/poll?call_id=${encodeURIComponent(activeRoomSnapshot)}&handle=${encodeURIComponent(LOCAL_HANDLE)}&since=${lastVoiceSignalTime}`);
+                if (!res.ok || currentVoiceRoom !== activeRoomSnapshot) return;
                 const signals = await res.json();
                 for (const sig of signals) {
                     if (sig.timestamp > lastVoiceSignalTime) {
                         lastVoiceSignalTime = sig.timestamp;
                     }
-                    if (sig.from_handle === LOCAL_HANDLE) continue;
+                    if (!sig.from_handle || sig.from_handle.toLowerCase() === (LOCAL_HANDLE || '').toLowerCase()) continue;
                     await handleIncomingSignal(sig);
                 }
+                // Evict stale peers that vanished without sending bye (> 10s without presence)
+                const now = Date.now();
+                let reaped = false;
+                for (const [peerHandle, peer] of Object.entries(voicePeers)) {
+                    if (now - peer.lastSeen > 10000) {
+                        cleanupVoicePeer(peerHandle);
+                        reaped = true;
+                    }
+                }
+                if (reaped) renderVoiceGrid();
                 electCoordinator();
             } catch (e) {
                 console.error("Poll voice signals error:", e);
+            } finally {
+                voicePollInFlight = false;
             }
         }
 
@@ -10108,23 +10662,33 @@
             }, 2200);
         }
 
-        function getOrCreatePC(peerHandle, isInitiator = false) {
-            if (voicePeers[peerHandle] && voicePeers[peerHandle].pc) {
-                return voicePeers[peerHandle].pc;
+        function getOrCreatePC(peerHandle, remoteSessionId = '') {
+            const existing = voicePeers[peerHandle];
+            if (existing && existing.pc && existing.pc.connectionState !== 'closed' && existing.pc.connectionState !== 'failed') {
+                return existing.pc;
             }
 
-            const host = window.location.hostname || '127.0.0.1';
-            const pc = new RTCPeerConnection({
-                iceServers: [
-                    { urls: `stun:${host}:3478` },
-                    { urls: 'stun:stun.l.google.com:19302' },
-                    { urls: 'stun:stun1.l.google.com:19302' }
-                ]
-            });
+            const iceServers = [
+                { urls: 'stun:157.245.173.170:3478' },
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+            ];
+            const host = window.location.hostname;
+            if (host && host !== '127.0.0.1' && host !== 'localhost') {
+                iceServers.unshift({ urls: `stun:${host}:3478` });
+            }
+
+            const pc = new RTCPeerConnection({ iceServers });
+            const polite = (LOCAL_HANDLE || '').toLowerCase() < (peerHandle || '').toLowerCase();
 
             if (!voicePeers[peerHandle]) {
                 voicePeers[peerHandle] = {
                     pc,
+                    polite,
+                    makingOffer: false,
+                    ignoreOffer: false,
+                    pendingCandidates: [],
+                    sessionId: remoteSessionId,
                     lastSeen: Date.now(),
                     metadata: {},
                     stream: new MediaStream(),
@@ -10132,18 +10696,45 @@
                 };
             } else {
                 voicePeers[peerHandle].pc = pc;
+                voicePeers[peerHandle].polite = polite;
+                voicePeers[peerHandle].makingOffer = false;
+                voicePeers[peerHandle].ignoreOffer = false;
+                voicePeers[peerHandle].pendingCandidates = [];
+                if (remoteSessionId) voicePeers[peerHandle].sessionId = remoteSessionId;
             }
+            const peerState = voicePeers[peerHandle];
 
-            // Add local tracks or pre-allocate video transceiver for 0ms camera switching
-            if (localMediaStream) {
+            // Perfect Negotiation: trigger offer automatically whenever tracks are added/removed
+            pc.onnegotiationneeded = async () => {
+                if (!currentVoiceRoom || voicePeers[peerHandle]?.pc !== pc) return;
+                try {
+                    peerState.makingOffer = true;
+                    const offer = await pc.createOffer();
+                    if (pc.signalingState !== 'stable') return;
+                    const tunedSdp = tuneOpusSdp(offer.sdp, userAudioBitrate, userSampleRate);
+                    await pc.setLocalDescription({ type: 'offer', sdp: tunedSdp });
+                    await sendVoiceSignal(peerHandle, 'offer', {
+                        session_id: localVoiceSessionId,
+                        sdp: pc.localDescription
+                    });
+                } catch (err) {
+                    console.error("Negotiation offer failed:", err);
+                } finally {
+                    peerState.makingOffer = false;
+                }
+            };
+
+            // Add local audio & active video/screen tracks (or recvonly audio transceiver for mic-less listeners!)
+            let addedAudio = false;
+            if (localMediaStream && localMediaStream.getAudioTracks().length > 0) {
                 localMediaStream.getTracks().forEach(t => pc.addTrack(t, localMediaStream));
+                addedAudio = true;
+            }
+            if (!addedAudio && typeof pc.addTransceiver === 'function') {
+                pc.addTransceiver('audio', { direction: 'recvonly' });
             }
             if (localCameraStream && isCameraOn) {
                 localCameraStream.getTracks().forEach(t => pc.addTrack(t, localCameraStream));
-            } else {
-                try {
-                    pc.addTransceiver('video', { direction: 'sendrecv' });
-                } catch (_) {}
             }
             if (localScreenStream && isScreenSharing) {
                 localScreenStream.getTracks().forEach(t => pc.addTrack(t, localScreenStream));
@@ -10152,135 +10743,202 @@
             setTimeout(() => {
                 tuneActiveAudioPeers();
                 tuneActiveVideoTrack();
-            }, 50);
+            }, 80);
 
             pc.onicecandidate = (e) => {
-                if (e.candidate) {
-                    sendVoiceSignal(peerHandle, 'candidate', JSON.stringify(e.candidate));
+                if (e.candidate && currentVoiceRoom) {
+                    sendVoiceSignal(peerHandle, 'candidate', {
+                        session_id: localVoiceSessionId,
+                        candidate: e.candidate
+                    });
                 }
             };
 
             pc.ontrack = (e) => {
                 const peer = voicePeers[peerHandle];
-                if (!peer) return;
+                if (!peer || peer.pc !== pc) return;
                 if (!peer.stream) peer.stream = new MediaStream();
+
+                // Replace stale/ended tracks of same kind cleanly
+                peer.stream.getTracks()
+                    .filter(t => t.kind === e.track.kind && (t.readyState === 'ended' || t.id === e.track.id))
+                    .forEach(t => peer.stream.removeTrack(t));
                 peer.stream.addTrack(e.track);
+
+                e.track.onended = () => {
+                    if (peer.stream) peer.stream.removeTrack(e.track);
+                    renderVoiceGrid();
+                };
+                e.track.onunmute = () => renderVoiceGrid();
 
                 if (e.track.kind === 'audio') {
                     if (!peer.audioEl) {
                         const a = document.createElement('audio');
                         a.autoplay = true;
-                        a.srcObject = peer.stream;
+                        a.playsInline = true;
                         a.muted = isDeafened;
                         document.body.appendChild(a);
                         peer.audioEl = a;
                     }
+                    peer.audioEl.srcObject = new MediaStream(peer.stream.getAudioTracks());
+                    peer.audioEl.muted = isDeafened;
+                    peer.audioEl.play().catch(() => {});
                 }
 
                 if (e.track.kind === 'video') {
                     if (peer.metadata && peer.metadata.screen) {
                         const spot = document.getElementById('voice-spotlight');
                         const spotVid = document.getElementById('voice-spotlight-video');
-                        spot.style.display = 'flex';
-                        spotVid.srcObject = peer.stream;
-                        document.getElementById('voice-spotlight-tag').textContent = `Screen Share (@${peerHandle})`;
+                        if (spot && spotVid) {
+                            spot.style.display = 'flex';
+                            spotVid.srcObject = new MediaStream(peer.stream.getVideoTracks());
+                            document.getElementById('voice-spotlight-tag').textContent = `Screen Share (@${peerHandle})`;
+                        }
                     }
                 }
                 renderVoiceGrid();
             };
 
             pc.onconnectionstatechange = () => {
-                if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
-                    if (voicePeers[peerHandle]) {
-                        try { pc.close(); } catch (_) {}
-                        if (voicePeers[peerHandle].audioEl) {
-                            voicePeers[peerHandle].audioEl.remove();
-                        }
-                        delete voicePeers[peerHandle];
-                        electCoordinator();
-                        renderVoiceGrid();
-                    }
+                if (voicePeers[peerHandle]?.pc !== pc) return;
+                if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+                    cleanupVoicePeer(peerHandle);
+                    electCoordinator();
+                    renderVoiceGrid();
                 }
             };
-
-            if (isInitiator) {
-                pc.createOffer().then(offer => {
-                    const tunedSdp = tuneOpusSdp(offer.sdp, userAudioBitrate, userSampleRate);
-                    return pc.setLocalDescription(new RTCSessionDescription({ type: 'offer', sdp: tunedSdp }));
-                }).then(() => {
-                    sendVoiceSignal(peerHandle, 'offer', JSON.stringify(pc.localDescription));
-                }).catch(err => console.error("Offer creation failed:", err));
-            }
 
             return pc;
         }
 
+        async function flushPendingIceCandidates(peer) {
+            if (!peer || !peer.pc || !peer.pc.remoteDescription) return;
+            while (peer.pendingCandidates && peer.pendingCandidates.length > 0) {
+                const cand = peer.pendingCandidates.shift();
+                try {
+                    await peer.pc.addIceCandidate(new RTCIceCandidate(cand));
+                } catch (_) {}
+            }
+        }
+
         async function handleIncomingSignal(sig) {
             const sender = sig.from_handle;
+            let parsed = null;
+            try {
+                parsed = JSON.parse(sig.payload);
+            } catch (_) {
+                return;
+            }
+            const remoteSessionId = (parsed && parsed.session_id) ? parsed.session_id : '';
+
+            if (sig.signal_type === 'bye') {
+                if (voicePeers[sender]) {
+                    // Ignore a stale bye from an older session if peer already rejoined with a newer session
+                    if (!remoteSessionId || !voicePeers[sender].sessionId || voicePeers[sender].sessionId === remoteSessionId) {
+                        cleanupVoicePeer(sender);
+                        electCoordinator();
+                        renderVoiceGrid();
+                    }
+                }
+                return;
+            }
+
+            // If peer rejoined with a fresh session_id, tear down stale PC so reconnect works 100% cleanly
+            if (voicePeers[sender] && remoteSessionId && voicePeers[sender].sessionId && voicePeers[sender].sessionId !== remoteSessionId) {
+                cleanupVoicePeer(sender);
+            }
+
+            const isBrandNewPeer = !voicePeers[sender];
             if (!voicePeers[sender]) {
                 voicePeers[sender] = {
                     pc: null,
+                    polite: (LOCAL_HANDLE || '').toLowerCase() < (sender || '').toLowerCase(),
+                    makingOffer: false,
+                    ignoreOffer: false,
+                    pendingCandidates: [],
+                    sessionId: remoteSessionId,
                     lastSeen: Date.now(),
                     metadata: {},
                     stream: new MediaStream(),
                     audioEl: null
                 };
             }
-            voicePeers[sender].lastSeen = Date.now();
+            const peer = voicePeers[sender];
+            peer.lastSeen = Date.now();
+            if (remoteSessionId) peer.sessionId = remoteSessionId;
 
             if (sig.signal_type === 'presence') {
-                try {
-                    const meta = JSON.parse(sig.payload);
-                    voicePeers[sender].metadata = meta;
-                    electCoordinator();
-                    if (!voicePeers[sender].pc) {
-                        if (LOCAL_HANDLE < sender) {
-                            getOrCreatePC(sender, true);
-                        }
-                    }
-                    renderVoiceGrid();
-                } catch (_) {}
-            } else if (sig.signal_type === 'offer') {
-                try {
-                    const desc = JSON.parse(sig.payload);
-                    const pc = getOrCreatePC(sender, false);
-                    await pc.setRemoteDescription(new RTCSessionDescription(desc));
-                    const answer = await pc.createAnswer();
-                    const tunedSdp = tuneOpusSdp(answer.sdp, userAudioBitrate, userSampleRate);
-                    await pc.setLocalDescription(new RTCSessionDescription({ type: 'answer', sdp: tunedSdp }));
-                    await sendVoiceSignal(sender, 'answer', JSON.stringify(pc.localDescription));
-                } catch (e) {
-                    console.error("Handle offer error:", e);
+                const prevVideo = !!(peer.metadata && peer.metadata.video);
+                const prevScreen = !!(peer.metadata && peer.metadata.screen);
+                const prevAudio = peer.metadata && peer.metadata.audio !== undefined ? !!peer.metadata.audio : true;
+                const prevAvatar = (peer.metadata && peer.metadata.avatar) || '';
+                peer.metadata = parsed;
+                electCoordinator();
+                // Impolite peer initiates PC cleanly; Perfect Negotiation handles any simultaneous offer!
+                if (!peer.pc && !peer.polite) {
+                    getOrCreatePC(sender, remoteSessionId);
                 }
-            } else if (sig.signal_type === 'answer') {
+                // Update spotlight visibility if remote stopped screen sharing
+                if (prevScreen && !parsed.screen) {
+                    const spotTag = document.getElementById('voice-spotlight-tag');
+                    if (spotTag && spotTag.textContent.includes(`@${sender}`)) {
+                        document.getElementById('voice-spotlight').style.display = 'none';
+                    }
+                }
+                const nextAudio = parsed.audio !== undefined ? !!parsed.audio : true;
+                const nextAvatar = parsed.avatar || '';
+                const tileEl = document.getElementById(`tile-peer-${sender}`);
+                if (isBrandNewPeer || !tileEl || prevVideo !== !!parsed.video || prevScreen !== !!parsed.screen || prevAudio !== nextAudio || prevAvatar !== nextAvatar) {
+                    renderVoiceGrid();
+                } else {
+                    tileEl.classList.toggle('speaking', !!parsed.speaking && nextAudio);
+                }
+            } else if (sig.signal_type === 'offer' || sig.signal_type === 'answer') {
                 try {
-                    const desc = JSON.parse(sig.payload);
-                    if (voicePeers[sender] && voicePeers[sender].pc) {
-                        await voicePeers[sender].pc.setRemoteDescription(new RTCSessionDescription(desc));
+                    const desc = parsed.sdp ? parsed.sdp : parsed;
+                    if (!desc || !desc.type || !desc.sdp) return;
+                    const pc = getOrCreatePC(sender, remoteSessionId);
+                    const pState = voicePeers[sender];
+                    const offerCollision = desc.type === 'offer' && (pState.makingOffer || pc.signalingState !== 'stable');
+                    pState.ignoreOffer = !pState.polite && offerCollision;
+                    if (pState.ignoreOffer) return;
+
+                    if (offerCollision && pc.signalingState !== 'stable') {
+                        await Promise.all([
+                            pc.setLocalDescription({ type: 'rollback' }),
+                            pc.setRemoteDescription(new RTCSessionDescription(desc))
+                        ]);
+                    } else {
+                        await pc.setRemoteDescription(new RTCSessionDescription(desc));
+                    }
+                    await flushPendingIceCandidates(pState);
+
+                    if (desc.type === 'offer') {
+                        const answer = await pc.createAnswer();
+                        const tunedSdp = tuneOpusSdp(answer.sdp, userAudioBitrate, userSampleRate);
+                        await pc.setLocalDescription({ type: 'answer', sdp: tunedSdp });
+                        await sendVoiceSignal(sender, 'answer', {
+                            session_id: localVoiceSessionId,
+                            sdp: pc.localDescription
+                        });
                     }
                 } catch (e) {
-                    console.error("Handle answer error:", e);
+                    console.error("Handle SDP error:", e);
                 }
             } else if (sig.signal_type === 'candidate') {
                 try {
-                    const cand = JSON.parse(sig.payload);
-                    if (voicePeers[sender] && voicePeers[sender].pc) {
-                        await voicePeers[sender].pc.addIceCandidate(new RTCIceCandidate(cand));
+                    const cand = parsed.candidate ? parsed.candidate : parsed;
+                    if (!cand || !cand.candidate) return;
+                    const pState = voicePeers[sender];
+                    if (pState && pState.pc && pState.pc.remoteDescription) {
+                        await pState.pc.addIceCandidate(new RTCIceCandidate(cand));
+                    } else if (pState) {
+                        pState.pendingCandidates.push(cand);
                     }
                 } catch (e) {
-                    console.error("Handle candidate error:", e);
-                }
-            } else if (sig.signal_type === 'bye') {
-                if (voicePeers[sender]) {
-                    if (voicePeers[sender].pc) {
-                        try { voicePeers[sender].pc.close(); } catch (_) {}
+                    if (!voicePeers[sender]?.ignoreOffer) {
+                        console.error("Handle candidate error:", e);
                     }
-                    if (voicePeers[sender].audioEl) {
-                        voicePeers[sender].audioEl.remove();
-                    }
-                    delete voicePeers[sender];
-                    electCoordinator();
-                    renderVoiceGrid();
                 }
             }
         }
@@ -10343,8 +11001,8 @@
                 for (const peer of Object.values(voicePeers)) {
                     if (peer.pc) {
                         peer.pc.getSenders().forEach(s => {
-                            if (s.track && s.track.kind === 'video') {
-                                s.replaceTrack(null).catch(() => {});
+                            if (s.track && s.track.kind === 'video' && (!isScreenSharing || s.track !== localScreenStream?.getVideoTracks()[0])) {
+                                try { peer.pc.removeTrack(s); } catch (_) {}
                             }
                         });
                     }
@@ -10367,22 +11025,10 @@
                     icon.textContent = '📷';
                     label.textContent = 'Cam On';
 
-                    // Instant track replacement across active transceivers (0ms delay, no renegotiation stall)
-                    for (const [peerHandle, peer] of Object.entries(voicePeers)) {
+                    // Add track to each peer PC — Perfect Negotiation's onnegotiationneeded sends fresh SDP cleanly
+                    for (const peer of Object.values(voicePeers)) {
                         if (peer.pc) {
-                            const vSender = peer.pc.getSenders().find(s => s.track && s.track.kind === 'video')
-                                         || peer.pc.getSenders().find(s => s.track === null && s.dtlsTransport);
-                            if (vSender) {
-                                vSender.replaceTrack(videoTrack).catch(() => {});
-                            } else {
-                                peer.pc.addTrack(videoTrack, localCameraStream);
-                                peer.pc.createOffer().then(o => {
-                                    const tuned = tuneOpusSdp(o.sdp, userAudioBitrate, userSampleRate);
-                                    return peer.pc.setLocalDescription(new RTCSessionDescription({ type: 'offer', sdp: tuned }));
-                                }).then(() => {
-                                    sendVoiceSignal(peerHandle, 'offer', JSON.stringify(peer.pc.localDescription));
-                                }).catch(() => {});
-                            }
+                            peer.pc.addTrack(videoTrack, localCameraStream);
                         }
                     }
                     renderVoiceGrid();
@@ -10458,12 +11104,6 @@
                             if (hasAudio) {
                                 peer.pc.addTrack(localScreenStream.getAudioTracks()[0], localScreenStream);
                             }
-                            peer.pc.createOffer().then(o => {
-                                const tuned = tuneOpusSdp(o.sdp, userAudioBitrate, userSampleRate);
-                                return peer.pc.setLocalDescription(new RTCSessionDescription({ type: 'offer', sdp: tuned }));
-                            }).then(() => {
-                                sendVoiceSignal('*', 'offer', JSON.stringify(peer.pc.localDescription));
-                            }).catch(() => {});
                         }
                     }
                     sendPresenceSignal();
@@ -10473,7 +11113,7 @@
             }
         }
 
-        function stopScreenShare() {
+        function stopScreenShare(skipPresence = false) {
             if (localScreenStream) {
                 localScreenStream.getTracks().forEach(t => t.stop());
                 localScreenStream = null;
@@ -10488,14 +11128,16 @@
 
             for (const peer of Object.values(voicePeers)) {
                 if (peer.pc) {
+                    const micTrack = localMediaStream?.getAudioTracks()[0] || null;
+                    const camTrack = isCameraOn ? (localCameraStream?.getVideoTracks()[0] || null) : null;
                     peer.pc.getSenders().forEach(s => {
-                        if (s.track && s.track.kind === 'video' && (!isCameraOn || s.track !== localCameraStream?.getVideoTracks()[0])) {
-                            peer.pc.removeTrack(s);
+                        if (s.track && s.track !== micTrack && s.track !== camTrack) {
+                            try { peer.pc.removeTrack(s); } catch (_) {}
                         }
                     });
                 }
             }
-            sendPresenceSignal();
+            if (!skipPresence) sendPresenceSignal();
         }
 
         async function loadVoiceSideMessages() {
@@ -10538,14 +11180,15 @@
         }
 
         // Voice Controls Dock & Buttons Event Listeners
-        document.getElementById('btn-voice-connect').onclick = joinVoiceChannel;
-        document.getElementById('btn-voice-leave').onclick = leaveVoiceChannel;
+        document.getElementById('btn-voice-connect').onclick = () => joinVoiceChannel();
+        document.getElementById('btn-voice-leave').onclick = () => leaveVoiceChannel(false);
         document.getElementById('btn-dock-view').onclick = () => {
             if (activeVoiceChannelInfo) {
+                if (typeof switchToSpaceView === 'function') switchToSpaceView();
                 selectChannel(activeVoiceChannelInfo.id, 'voice', activeVoiceChannelInfo.name, activeVoiceChannelInfo.topic);
             }
         };
-        document.getElementById('btn-dock-leave').onclick = leaveVoiceChannel;
+        document.getElementById('btn-dock-leave').onclick = () => leaveVoiceChannel(false);
 
         document.getElementById('btn-voice-mic').onclick = toggleMicMute;
         document.getElementById('btn-voice-camera').onclick = toggleCamera;
@@ -10844,19 +11487,23 @@
                     if (expEl) expEl.innerHTML = emptyExp;
                     if (plankExpEl) plankExpEl.innerHTML = emptyExp;
                 } else {
-                    const expHtml = data.exposed_services.map(s => `
-                        <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
-                            <div>
+                    const expHtml = data.exposed_services.map(s => {
+                        const proto = (s.protocol || 'both').toLowerCase();
+                        const protoLbl = proto === 'both' ? 'TCP+UDP' : proto.toUpperCase();
+                        return `
+                        <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); gap: 8px; flex-wrap: wrap;">
+                            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                                 <span style="font-weight: 600; color: var(--text-normal);">${escapeHtml(s.name)}</span>
-                                <span style="font-family: monospace; background: rgba(255,255,255,0.08); padding: 2px 6px; border-radius: 4px; font-size: 12px; margin-left: 8px;">127.0.0.1:${s.local_port}</span>
-                                <span style="font-size: 11px; color: var(--text-muted); margin-left: 8px;">Allowed: ${escapeHtml(s.allowed_handles.join(', '))}</span>
+                                <span style="font-family: monospace; background: rgba(255,255,255,0.08); padding: 2px 6px; border-radius: 4px; font-size: 12px;">127.0.0.1:${s.local_port}</span>
+                                <span style="font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 999px; background: rgba(168,85,247,0.2); color: #d8b4fe;">${protoLbl}</span>
+                                <span style="font-size: 11px; color: var(--text-muted);">Allowed: ${escapeHtml(s.allowed_handles.join(', '))}</span>
                             </div>
                             <div style="display: flex; align-items: center; gap: 12px;">
                                 <span style="font-size: 12px; color: var(--text-muted);">In: ${formatBytes(s.bytes_in)} | Out: ${formatBytes(s.bytes_out)}</span>
                                 <button class="topbar-btn" onclick="unexposeBridgeService('${s.id}')" style="color: #ef4444; border-color: rgba(239,68,68,0.3); padding: 2px 8px; font-size: 11px;">Stop</button>
                             </div>
-                        </div>
-                    `).join('');
+                        </div>`;
+                    }).join('');
                     if (expEl) expEl.innerHTML = expHtml;
                     if (plankExpEl) plankExpEl.innerHTML = expHtml;
                 }
@@ -10873,28 +11520,56 @@
                     if (plankTunEl) plankTunEl.innerHTML = emptyTun;
                     if (setTunEl) setTunEl.innerHTML = emptyTun;
                 } else {
-                    const tunHtml = data.active_tunnels.map(t => `
-                        <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle);">
-                            <div>
+                    const liveTunnels = (data.active_tunnels || []).filter(t => t.status !== 'Stopped');
+                    const tunHtml = liveTunnels.map(t => {
+                        const mode = t.route_mode || 'Standby';
+                        const proto = (t.protocol || 'both').toLowerCase();
+                        const protoLbl = proto === 'both' ? 'TCP+UDP' : proto.toUpperCase();
+                        const isDirect = mode.toLowerCase().includes('direct');
+                        const rttLabel = (t.rtt_ms !== null && t.rtt_ms !== undefined) ? ` · ${t.rtt_ms} ms` : '';
+                        const viaLabel = t.route_via ? ` (${escapeHtml(t.route_via)})` : '';
+                        const routeBg = isDirect ? 'rgba(16,185,129,0.2)' : 'rgba(56,189,248,0.16)';
+                        const routeFg = isDirect ? '#8bf3b3' : '#7dd3fc';
+                        const routeIcon = isDirect ? '⚡' : '🌐';
+                        return `
+                        <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-subtle); gap: 8px; flex-wrap: wrap;">
+                            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 6px;">
                                 <span style="font-weight: 600; color: var(--text-normal);">${escapeHtml(t.name)}</span>
-                                <span style="font-family: monospace; background: rgba(56,189,248,0.15); color: #38bdf8; padding: 2px 6px; border-radius: 4px; font-size: 12px; margin-left: 8px;">${t.bind_address || '127.0.0.1'}:${t.local_listen_port}</span>
-                                <span style="font-size: 12px; color: var(--text-muted); margin-left: 6px;">➔ @${escapeHtml(t.target_handle)}:${t.target_port}</span>
-                                <span style="font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-left: 8px; background: ${t.status === 'Active' ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.08)'}; color: ${t.status === 'Active' ? '#10b981' : 'var(--text-muted)'};">${t.status} (${t.active_connections} conns)</span>
+                                <span style="font-family: monospace; background: rgba(56,189,248,0.15); color: #38bdf8; padding: 2px 6px; border-radius: 4px; font-size: 12px;">${t.bind_address || '127.0.0.1'}:${t.local_listen_port}</span>
+                                <span style="font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 999px; background: rgba(168,85,247,0.2); color: #d8b4fe;">${protoLbl}</span>
+                                <span style="font-size: 12px; color: var(--text-muted);">➔ @${escapeHtml(t.target_handle)}:${t.target_port}</span>
+                                <span style="font-size: 11px; padding: 2px 6px; border-radius: 4px; background: ${t.status === 'Active' ? 'rgba(16,185,129,0.2)' : 'rgba(255,255,255,0.08)'}; color: ${t.status === 'Active' ? '#10b981' : 'var(--text-muted)'};">${t.status} (${t.active_connections} conns)</span>
+                                <span style="font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: ${routeBg}; color: ${routeFg};" title="Active shortest-distance route${viaLabel}">${routeIcon} ${escapeHtml(mode)}${rttLabel}</span>
                             </div>
                             <div style="display: flex; align-items: center; gap: 8px;">
                                 <span style="font-size: 11px; color: var(--text-muted);">Sent: ${formatBytes(t.bytes_sent)} | Recv: ${formatBytes(t.bytes_received)}</span>
                                 <button type="button" class="topbar-btn" onclick="const ep = ('${t.bind_address || '127.0.0.1'}') + ':${t.local_listen_port}'; navigator.clipboard.writeText(ep); alert('Copied ' + ep + ' to clipboard!');" style="padding: 2px 8px; font-size: 11px;">Copy IP</button>
                                 <button type="button" class="topbar-btn" onclick="stopBridgeTunnel('${t.id}')" style="color: #ef4444; border-color: rgba(239,68,68,0.3); padding: 2px 8px; font-size: 11px;">Disconnect</button>
                             </div>
-                        </div>
-                    `).join('');
+                        </div>`;
+                    }).join('');
                     if (tunEl) tunEl.innerHTML = tunHtml;
                     if (plankTunEl) plankTunEl.innerHTML = tunHtml;
                     if (setTunEl) setTunEl.innerHTML = tunHtml;
                 }
 
+                // Render measured shortest mesh routes bar
+                const pillsEl = document.getElementById('plank-routes-pills');
+                if (pillsEl) {
+                    const routes = data.peer_routes || [];
+                    if (routes.length === 0) {
+                        pillsEl.innerHTML = '<span style="font-size:11px;color:var(--text-muted);">Click Probe to measure live peer/relay RTTs</span>';
+                    } else {
+                        pillsEl.innerHTML = routes.slice(0, 6).map((r, idx) => `
+                            <span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;background:${idx === 0 ? 'rgba(16,185,129,0.22)' : 'rgba(255,255,255,0.08)'};color:${idx === 0 ? '#8bf3b3' : '#b5bac1'};">
+                                ${idx === 0 ? '★ ' : ''}${r.is_lan ? 'LAN' : 'WAN'} ${escapeHtml(r.addr)} · ${r.rtt_ms} ms
+                            </span>
+                        `).join('');
+                    }
+                }
+
                 // Update Topbar Badge Indicator
-                const activeTuns = (data.active_tunnels || []).length;
+                const activeTuns = (data.active_tunnels || []).filter(t => t.status !== 'Stopped').length;
                 const activeExps = (data.exposed_services || []).length;
                 const btnBridge = document.getElementById('btn-open-bridge');
                 if (btnBridge) {
@@ -10910,6 +11585,28 @@
                 }
             } catch (e) {
                 console.warn('Bridge status query error:', e);
+            }
+        }
+
+        async function probePlankShortestRoutes() {
+            const btn = document.getElementById('btn-plank-probe');
+            const sum = document.getElementById('plank-routes-summary');
+            if (btn) btn.textContent = '⏳ Probing...';
+            try {
+                const res = await fetch('/api/bridge/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                const d = await res.json();
+                if (sum) {
+                    if (d.fastest) {
+                        sum.textContent = `Fastest route: ${d.fastest.addr} (${d.fastest.rtt_ms} ms, ${d.fastest.is_lan ? 'LAN' : 'WAN'}) out of ${d.count} reachable peer(s).`;
+                    } else {
+                        sum.textContent = 'No reachable peers measured yet — connect to a peer or public relay first.';
+                    }
+                }
+                await loadBridgeStatus();
+            } catch (_) {
+                if (sum) sum.textContent = 'Route probe failed.';
+            } finally {
+                if (btn) btn.textContent = '⚡ Probe Shortest Routes';
             }
         }
 
@@ -11011,10 +11708,15 @@
 
         // Wire The Plank form buttons & Auto-Link
         const plankPortSel = document.getElementById('plank-auto-port-select');
+        const plankProtoSel = document.getElementById('plank-auto-proto-select');
         const plankCustomBox = document.getElementById('plank-auto-custom-port-box');
         if (plankPortSel && plankCustomBox) {
             plankPortSel.onchange = () => {
                 plankCustomBox.style.display = plankPortSel.value === 'custom' ? 'block' : 'none';
+                const opt = plankPortSel.options[plankPortSel.selectedIndex];
+                if (opt && plankProtoSel && opt.dataset.proto) {
+                    plankProtoSel.value = opt.dataset.proto;
+                }
             };
         }
 
@@ -11029,6 +11731,7 @@
                 const portVal = plankPortSel.value === 'custom'
                     ? parseInt(document.getElementById('plank-auto-custom-port').value)
                     : parseInt(plankPortSel.value);
+                const protoVal = plankProtoSel ? plankProtoSel.value : 'both';
                 if (!portVal || isNaN(portVal) || portVal <= 0 || portVal > 65535) {
                     alert('Please specify a valid port number between 1 and 65535');
                     return;
@@ -11043,6 +11746,7 @@
                         body: JSON.stringify({
                             target_handle: peerHandle,
                             target_port: portVal,
+                            protocol: protoVal,
                             name: `The Plank: ${peerHandle} (${portVal})`
                         })
                     });
@@ -11051,10 +11755,11 @@
                         const resBox = document.getElementById('plank-auto-result-box');
                         if (resBox) {
                             const addr = `${adata.tunnel.bind_address || '127.0.0.1'}:${adata.tunnel.local_listen_port}`;
+                            const pLbl = (adata.tunnel.protocol || 'both') === 'both' ? 'TCP+UDP' : (adata.tunnel.protocol || 'both').toUpperCase();
                             resBox.style.display = 'block';
                             resBox.innerHTML = `
                                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                                    <span style="font-weight: 700; color: #10b981; font-size: 14px;">🟢 Plank Tunnel Active: ${addr}</span>
+                                    <span style="font-weight: 700; color: #10b981; font-size: 14px;">🟢 Plank Tunnel Active (${pLbl}): ${addr}</span>
                                     <button type="button" class="media-btn" style="background: rgba(239,68,68,0.25); color: #ef4444; border: 1px solid rgba(239,68,68,0.4); padding: 3px 10px; font-size: 11px;" onclick="stopBridgeTunnel('${adata.tunnel.id}')">Disconnect / Stop</button>
                                 </div>
                                 <div style="font-size: 12px; color: var(--text-normal);">Point your game client or browser to:</div>
@@ -11062,7 +11767,7 @@
                                     <strong style="font-family: monospace; font-size: 14px; color: #fff;">${addr}</strong>
                                     <button type="button" class="media-btn" style="padding: 3px 10px; font-size: 11px;" onclick="navigator.clipboard.writeText('${addr}'); alert('Copied ${addr} to clipboard!');">📋 Copy Endpoint</button>
                                 </div>
-                                <div style="font-size: 11px; color: var(--text-muted); margin-top: 6px;">Encrypted P2P tunnel to @${escapeHtml(peerHandle)}:${adata.tunnel.target_port}</div>
+                                <div style="font-size: 11px; color: var(--text-muted); margin-top: 6px;">Encrypted P2P ${pLbl} tunnel to @${escapeHtml(peerHandle)}:${adata.tunnel.target_port}</div>
                             `;
                         }
                         loadBridgeStatus();
@@ -11086,6 +11791,7 @@
                 const localPort = parseInt(document.getElementById('plank-tunnel-local-port').value);
                 const targetHandle = (document.getElementById('plank-tunnel-handle').value || '').trim().replace(/^@/, '');
                 const remotePort = parseInt(document.getElementById('plank-tunnel-remote-port').value);
+                const protocol = document.getElementById('plank-tunnel-proto')?.value || 'both';
 
                 if (!name || isNaN(localPort) || !targetHandle || isNaN(remotePort)) {
                     alert('Please fill out all tunnel fields (Name, Local Port, Friend Handle, Remote Port).');
@@ -11099,6 +11805,7 @@
                         body: JSON.stringify({
                             name,
                             local_listen_port: localPort,
+                            protocol,
                             target_handle: targetHandle,
                             target_port: remotePort
                         })
@@ -11124,6 +11831,7 @@
             btnPlankExpose.onclick = async () => {
                 const name = (document.getElementById('plank-expose-name').value || '').trim();
                 const port = parseInt(document.getElementById('plank-expose-port').value);
+                const protocol = document.getElementById('plank-expose-proto')?.value || 'both';
                 const handlesRaw = (document.getElementById('plank-expose-handles').value || '').trim();
                 if (!name || isNaN(port) || port <= 0 || port > 65535) {
                     alert('Please enter a valid service name and local port (1-65535).');
@@ -11134,7 +11842,7 @@
                     const res = await fetch('/api/bridge/expose', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ name, local_port: port, allowed_handles })
+                        body: JSON.stringify({ name, local_port: port, protocol, allowed_handles })
                     });
                     if (res.ok) {
                         document.getElementById('plank-expose-name').value = '';
@@ -11673,55 +12381,456 @@
 
         let acousticMicState = null;
 
-        function openTransportsModal() {
+        let acousticTxPollTimer = null;
+        let acousticLastTxSeq = 0;
+
+        function openTransportsModal(defaultTab) {
             document.getElementById('modal-transports').classList.add('open');
+            if (defaultTab) selectTransportTab(defaultTab);
             loadTransportsList();
+            loadOsAudioSinks();
+            refreshBrowserAudioDevices();
+            startAcousticTxPoller();
         }
 
         function closeTransportsModal() {
             stopAcousticMicIfRunning();
+            if (acousticTxPollTimer) {
+                clearInterval(acousticTxPollTimer);
+                acousticTxPollTimer = null;
+            }
             document.getElementById('modal-transports').classList.remove('open');
         }
 
-        function toggleModemDialFields() {
-            const k = document.getElementById('attach-transport-kind').value;
-            const extra = document.getElementById('attach-modem-extra');
-            if (extra) extra.classList.toggle('auth-hidden', k !== 'modem');
+        function selectTransportTab(tab) {
+            document.querySelectorAll('.tp-layer-panel').forEach((p) => {
+                p.classList.toggle('auth-hidden', p.id !== `tp-panel-${tab}`);
+            });
+            document.querySelectorAll('.tp-tab-btn').forEach((b) => {
+                const active = b.getAttribute('data-tp-tab') === tab;
+                b.classList.toggle('confirm', active);
+                b.classList.toggle('cancel', !active);
+            });
+            if (tab === 'bluetooth') {
+                const list = document.getElementById('tp-bt-device-list');
+                if (list && !list.dataset.scanned) {
+                    list.dataset.scanned = '1';
+                    scanBluetoothDevices(false);
+                }
+            }
+        }
+
+        function toggleAcousticRouteUi() {
+            const mode = document.getElementById('acoustic-route-mode')?.value || 'browser';
+            document.getElementById('acoustic-route-browser-wrap')?.classList.toggle('auth-hidden', mode !== 'browser');
+            document.getElementById('acoustic-route-system-wrap')?.classList.toggle('auth-hidden', mode !== 'system_audio');
+            document.getElementById('acoustic-route-pipe-wrap')?.classList.toggle('auth-hidden', mode !== 'file_pipe');
+        }
+
+        async function refreshBrowserAudioDevices() {
+            const outSel = document.getElementById('acoustic-browser-out');
+            const inSel = document.getElementById('acoustic-browser-in');
+            if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+            try {
+                const devs = await navigator.mediaDevices.enumerateDevices();
+                if (outSel) {
+                    const prev = outSel.value;
+                    const outs = devs.filter((d) => d.kind === 'audiooutput');
+                    outSel.innerHTML = '<option value="">Browser Default Output</option>' + outs.map((d, i) =>
+                        `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Audio Output ${i + 1}`)}</option>`
+                    ).join('');
+                    if (prev) outSel.value = prev;
+                }
+                if (inSel) {
+                    const prev = inSel.value;
+                    const ins = devs.filter((d) => d.kind === 'audioinput');
+                    inSel.innerHTML = '<option value="">Browser Default Microphone</option>' + ins.map((d, i) =>
+                        `<option value="${escapeHtml(d.deviceId)}">${escapeHtml(d.label || `Audio Input ${i + 1}`)}</option>`
+                    ).join('');
+                    if (prev) inSel.value = prev;
+                }
+            } catch (_) {}
+        }
+
+        async function loadOsAudioSinks() {
+            const sel = document.getElementById('acoustic-os-sink');
+            if (!sel) return;
+            try {
+                const res = await fetch('/api/transports/audio/sinks');
+                if (!res.ok) return;
+                const d = await res.json();
+                const prev = sel.value;
+                const sinks = d.sinks || [];
+                sel.innerHTML = sinks.map((s) =>
+                    `<option value="${escapeHtml(s.id || '')}">${escapeHtml(s.name || 'System Default')}</option>`
+                ).join('') || '<option value="">System Default Audio Output</option>';
+                if (prev) sel.value = prev;
+            } catch (_) {}
+        }
+
+        async function playWavBlobToSelectedOutput(blob, metaText) {
+            const url = URL.createObjectURL(blob);
+            const player = document.getElementById('acoustic-audio-player');
+            const dl = document.getElementById('acoustic-wav-download');
+            const wrap = document.getElementById('acoustic-tx-player-wrap');
+            const meta = document.getElementById('acoustic-tx-meta');
+            if (player) {
+                const sinkId = document.getElementById('acoustic-browser-out')?.value || '';
+                if (sinkId && typeof player.setSinkId === 'function') {
+                    try { await player.setSinkId(sinkId); } catch (_) {}
+                }
+                player.src = url;
+                if (document.getElementById('acoustic-monitor-audible')?.checked !== false) {
+                    player.play().catch(() => {});
+                }
+            }
+            if (dl) dl.href = url;
+            if (meta && metaText) meta.textContent = metaText;
+            if (wrap) wrap.classList.remove('auth-hidden');
+        }
+
+        function base64ToWavBlob(b64) {
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return new Blob([bytes], { type: 'audio/wav' });
+        }
+
+        function startAcousticTxPoller() {
+            if (acousticTxPollTimer) clearInterval(acousticTxPollTimer);
+            acousticTxPollTimer = setInterval(async () => {
+                if (!document.getElementById('modal-transports')?.classList.contains('open')) return;
+                try {
+                    const res = await fetch(`/api/transports/acoustic/tx-poll?after=${acousticLastTxSeq}`);
+                    if (!res.ok) return;
+                    const d = await res.json();
+                    const pill = document.getElementById('acoustic-live-pill');
+                    if (pill) {
+                        pill.style.background = d.active ? 'rgba(35,165,90,0.22)' : 'rgba(148,155,164,0.18)';
+                        pill.style.color = d.active ? '#8bf3b3' : '#b5bac1';
+                        pill.textContent = d.active ? `● ACTIVE · ${d.baud} BAUD` : '○ STANDBY';
+                    }
+                    const bursts = d.bursts || [];
+                    for (const b of bursts) {
+                        if (b.seq > acousticLastTxSeq) {
+                            acousticLastTxSeq = b.seq;
+                            if (b.wav_base64 && document.getElementById('acoustic-monitor-audible')?.checked) {
+                                const blob = base64ToWavBlob(b.wav_base64);
+                                playWavBlobToSelectedOutput(blob, `Live TX #${b.seq} · ${b.baud} baud · ${b.chunks} AEAD chunk(s) · ${b.duration_secs}s`);
+                            }
+                        }
+                    }
+                } catch (_) {}
+            }, 1500);
+        }
+
+        async function activateLiveAcousticModem() {
+            const mode = document.getElementById('acoustic-route-mode')?.value || 'browser';
+            const baud = parseInt(document.getElementById('acoustic-tx-baud')?.value || '1200', 10) || 1200;
+            const passphrase = (document.getElementById('acoustic-link-passphrase')?.value || '').trim();
+            let target = null;
+            if (mode === 'system_audio') target = document.getElementById('acoustic-os-sink')?.value || null;
+            else if (mode === 'file_pipe') target = (document.getElementById('acoustic-pipe-target')?.value || '').trim() || null;
+            const st = document.getElementById('acoustic-live-status');
+            if (st) { st.style.color = 'var(--text-muted)'; st.textContent = 'Activating live AEAD Bell 202 voice-modem...'; }
+            try {
+                const res = await fetch('/api/transports/acoustic/activate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ baud, route: mode, target, passphrase: passphrase || null }),
+                });
+                const d = await res.json();
+                if (res.ok && d.success) {
+                    if (st) {
+                        st.style.color = 'var(--green)';
+                        st.textContent = `✅ Live Bell 202 Voice-Modem ACTIVE (${d.baud} baud → ${d.route}, 🔒 AEAD encrypted)`;
+                    }
+                    loadTransportsList();
+                } else if (st) {
+                    st.style.color = 'var(--red)';
+                    st.textContent = d.error || 'Failed to activate voice-modem.';
+                }
+            } catch (_) {
+                if (st) { st.style.color = 'var(--red)'; st.textContent = 'Network error activating voice-modem.'; }
+            }
+        }
+
+        async function deactivateLiveAcousticModem() {
+            const st = document.getElementById('acoustic-live-status');
+            try {
+                await fetch('/api/transports/acoustic/deactivate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                if (st) { st.style.color = 'var(--text-muted)'; st.textContent = '⏹ Bell 202 Voice-Modem deactivated.'; }
+                loadTransportsList();
+            } catch (_) {}
+        }
+
+        async function sendAcousticTestBurst() {
+            const mode = document.getElementById('acoustic-route-mode')?.value || 'browser';
+            const baud = parseInt(document.getElementById('acoustic-tx-baud')?.value || '1200', 10) || 1200;
+            let target = null;
+            if (mode === 'system_audio') target = document.getElementById('acoustic-os-sink')?.value || null;
+            else if (mode === 'file_pipe') target = (document.getElementById('acoustic-pipe-target')?.value || '').trim() || null;
+            const st = document.getElementById('acoustic-live-status');
+            if (st) { st.style.color = 'var(--text-muted)'; st.textContent = 'Modulating & verifying AEAD Bell 202 test burst...'; }
+            try {
+                const res = await fetch('/api/transports/acoustic/test-burst', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ baud, route: mode, target, loopback: true }),
+                });
+                const d = await res.json();
+                if (res.ok && d.success) {
+                    if (d.seq) acousticLastTxSeq = Math.max(acousticLastTxSeq, d.seq);
+                    if (st) {
+                        st.style.color = 'var(--green)';
+                        st.textContent = `✅ ${d.loopback_summary || `Sent ${d.baud} baud burst via ${d.route}`}`;
+                    }
+                    if (d.wav_base64) {
+                        const blob = base64ToWavBlob(d.wav_base64);
+                        await playWavBlobToSelectedOutput(blob, `${d.baud} baud · ${d.chunks} AEAD chunk(s) · ${d.duration_secs}s · 🔒 Zero Plaintext`);
+                    }
+                } else if (st) {
+                    st.style.color = 'var(--red)';
+                    st.textContent = d.error || 'Test burst failed.';
+                }
+            } catch (_) {
+                if (st) { st.style.color = 'var(--red)'; st.textContent = 'Error sending test burst.'; }
+            }
+        }
+
+        async function detachTransportLink(id) {
+            try {
+                await fetch('/api/transports/detach', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id }),
+                });
+                loadTransportsList();
+            } catch (_) {}
+        }
+
+        async function scanBluetoothDevices(activeScan) {
+            const sumEl = document.getElementById('tp-bt-scan-summary');
+            const listEl = document.getElementById('tp-bt-device-list');
+            if (sumEl) {
+                sumEl.style.color = 'var(--text-muted)';
+                sumEl.textContent = activeScan ? '📡 Scanning nearby Bluetooth devices (3 seconds)...' : '🔍 Discovering paired Bluetooth devices...';
+            }
+            try {
+                const res = await fetch(`/api/transports/bluetooth/scan${activeScan ? '?active=1' : ''}`);
+                const d = await res.json();
+                if (sumEl) {
+                    sumEl.style.color = d.available ? '#8bf3b3' : '#f8d486';
+                    sumEl.textContent = `${d.adapter_summary || 'Bluetooth'} — ${d.hint || ''}`;
+                }
+                if (listEl) {
+                    const devs = d.devices || [];
+                    if (devs.length === 0) {
+                        listEl.innerHTML = '<div style="font-size:11px;color:var(--text-muted);padding:8px;background:#0f121a;border-radius:7px;">No paired or nearby Bluetooth devices found yet.</div>';
+                    } else {
+                        listEl.innerHTML = devs.map((dev) => `
+                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:#10131c;border:1px solid #262b38;border-radius:8px;padding:7px 10px;">
+                                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                    <span>${dev.connected ? '🟢' : (dev.paired ? '🔵' : '⚪')}</span>
+                                    <strong style="color:#fff;font-size:12px;">${escapeHtml(dev.name || 'Bluetooth Device')}</strong>
+                                    ${dev.address ? `<code style="font-size:11px;color:var(--text-muted);">${escapeHtml(dev.address)}</code>` : ''}
+                                    ${dev.serial_port ? `<span style="font-size:10px;padding:2px 6px;border-radius:999px;background:rgba(35,165,90,0.2);color:#8bf3b3;">${escapeHtml(dev.serial_port)}</span>` : ''}
+                                </div>
+                                <button type="button" class="modal-btn confirm" style="font-size:11px;padding:4px 10px;background:#23a55a;" onclick="engageBluetoothDevice('${escapeHtml(dev.address || '')}', '${escapeHtml(dev.name || '')}', '${escapeHtml(dev.serial_port || '')}')">📶 Engage</button>
+                            </div>
+                        `).join('');
+                    }
+                }
+            } catch (_) {
+                if (sumEl) { sumEl.style.color = 'var(--red)'; sumEl.textContent = 'Error scanning Bluetooth devices.'; }
+            }
+        }
+
+        async function engageBluetoothDevice(address, name, serialPort) {
+            const st = document.getElementById('tp-status-bluetooth');
+            const mtu = parseInt(document.getElementById('tp-bt-mtu')?.value || '512', 10) || 512;
+            if (st) { st.style.color = 'var(--text-muted)'; st.textContent = `Engaging Bluetooth link with ${name || address || serialPort}...`; }
+            try {
+                const res = await fetch('/api/transports/bluetooth/engage', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        address: address || null,
+                        name: name || null,
+                        serial_port: serialPort || null,
+                        mtu,
+                    }),
+                });
+                const d = await res.json();
+                if (res.ok && d.success) {
+                    if (st) {
+                        st.style.color = 'var(--green)';
+                        st.textContent = `✅ Engaged ${d.target} (🔒 AEAD encrypted)!`;
+                    }
+                    loadTransportsList();
+                } else if (st) {
+                    st.style.color = 'var(--red)';
+                    st.textContent = d.error || 'Could not engage Bluetooth device.';
+                }
+            } catch (_) {
+                if (st) { st.style.color = 'var(--red)'; st.textContent = 'Network error engaging Bluetooth device.'; }
+            }
+        }
+
+        function toggleModemModeUi() {
+            const selected = document.querySelector('input[name="tp-modem-mode"]:checked');
+            const dialWrap = document.getElementById('tp-modem-dial-wrap');
+            if (dialWrap) dialWrap.classList.toggle('auth-hidden', !selected || selected.value !== 'dial');
+        }
+
+        function formatTransportBytes(b) {
+            const n = Number(b || 0);
+            if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+            if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+            if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+            return `${n} B`;
+        }
+
+        async function connectPoolNodeFromModal(addr) {
+            try {
+                await fetch('/api/network/connect', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ address: addr }),
+                });
+                setTimeout(loadTransportsList, 400);
+            } catch (_) {}
         }
 
         async function loadTransportsList() {
             const el = document.getElementById('transports-active-list');
-            if (!el) return;
+            const poolEl = document.getElementById('tp-public-pool-list');
             try {
-                const res = await fetch('/api/transports');
-                const d = await res.json();
+                const [tpRes, telRes] = await Promise.all([
+                    fetch('/api/transports'),
+                    fetch('/api/node/telemetry'),
+                ]);
+                const d = await tpRes.json();
                 const list = d.transports || [];
-                el.innerHTML = list.map((t) => `
-                    <div style="background:#12141a;border:1px solid #2b2f3b;border-radius:8px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                        <div>
-                            <div style="font-size:13px;font-weight:700;color:#fff;">🟢 ${escapeHtml(t.kind || '')}</div>
-                            <div style="font-size:11px;color:var(--text-muted);margin-top:2px;"><code>${escapeHtml(t.target || '')}</code> · ${escapeHtml(t.detail || '')}</div>
+                if (el) {
+                    el.innerHTML = list.map((t) => `
+                        <div style="background:#12141a;border:1px solid #2b2f3b;border-radius:8px;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                            <div>
+                                <div style="font-size:13px;font-weight:700;color:#fff;">🟢 ${escapeHtml(t.kind || '')}</div>
+                                <div style="font-size:11px;color:var(--text-muted);margin-top:2px;"><code>${escapeHtml(t.target || '')}</code> · ${escapeHtml(t.detail || '')}</div>
+                            </div>
+                            <div style="display:flex;align-items:center;gap:6px;">
+                                <span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:rgba(35,165,90,0.2);color:#8bf3b3;">🔒 AEAD</span>
+                                <span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:${t.bandwidth === 'high' ? 'rgba(88,101,242,0.2)' : 'rgba(240,178,50,0.2)'};color:${t.bandwidth === 'high' ? '#aeb8ff' : '#f8d486'};">${t.bandwidth === 'high' ? 'HIGH-BW' : `LOW-BW · MTU ${t.mtu}B`}</span>
+                                ${t.detachable ? `<button type="button" class="modal-btn cancel" style="font-size:10px;padding:3px 8px;" onclick="detachTransportLink('${escapeHtml(t.id || '')}')">Detach</button>` : ''}
+                            </div>
                         </div>
-                        <span style="font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:${t.bandwidth === 'high' ? 'rgba(35,165,90,0.2)' : 'rgba(240,178,50,0.2)'};color:${t.bandwidth === 'high' ? '#8bf3b3' : '#f8d486'};">${t.bandwidth === 'high' ? 'HIGH-BW' : `LOW-BW · MTU ${t.mtu}B`}</span>
-                    </div>
-                `).join('');
+                    `).join('');
+                }
+                if (d.acoustic) {
+                    const pill = document.getElementById('acoustic-live-pill');
+                    if (pill) {
+                        pill.style.background = d.acoustic.active ? 'rgba(35,165,90,0.22)' : 'rgba(148,155,164,0.18)';
+                        pill.style.color = d.acoustic.active ? '#8bf3b3' : '#b5bac1';
+                        pill.textContent = d.acoustic.active ? `● ACTIVE · ${d.acoustic.baud} BAUD` : '○ STANDBY';
+                    }
+                }
+                if (telRes.ok) {
+                    const tel = await telRes.json();
+                    const pill = document.getElementById('tp-health-pill');
+                    if (pill) {
+                        const score = Number(tel.health_score || 0);
+                        const label = escapeHtml(tel.health_status || 'Online');
+                        const bg = score >= 75 ? 'rgba(35,165,90,0.22)' : (score >= 45 ? 'rgba(240,178,50,0.22)' : 'rgba(242,63,67,0.22)');
+                        const fg = score >= 75 ? '#8bf3b3' : (score >= 45 ? '#f8d486' : '#ff9ca0');
+                        pill.style.background = bg;
+                        pill.style.color = fg;
+                        pill.textContent = `● ${label.toUpperCase()} (${score}%) · ${tel.peer_count || 0} PEER(S)`;
+                    }
+                    const meshEl = document.getElementById('tp-active-mesh');
+                    if (meshEl) meshEl.textContent = tel.mesh_endpoint || 'Connecting...';
+                    const chunkEl = document.getElementById('tp-chunk-mode');
+                    if (chunkEl) chunkEl.textContent = `${tel.preferred_chunk_kb || 512} KiB`;
+                    const txEl = document.getElementById('tp-tx-total');
+                    if (txEl) txEl.textContent = formatTransportBytes(tel.tx_bytes);
+                    const rxEl = document.getElementById('tp-rx-total');
+                    if (rxEl) rxEl.textContent = formatTransportBytes(tel.rx_bytes);
+
+                    if (poolEl) {
+                        const pool = tel.public_pool || [];
+                        if (pool.length === 0) {
+                            poolEl.textContent = 'No public pool servers discovered yet.';
+                        } else {
+                            poolEl.innerHTML = pool.map((s) => `
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;background:#161923;border:1px solid #262b38;border-radius:7px;padding:6px 10px;">
+                                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                        <span style="font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:${s.connected ? 'rgba(35,165,90,0.2)' : 'rgba(148,155,164,0.16)'};color:${s.connected ? '#8bf3b3' : '#b5bac1'};">${s.connected ? '● CONNECTED' : '○ STANDBY'}</span>
+                                        <strong style="color:#fff;">${escapeHtml(s.handle || 'Public Relay')}</strong>
+                                        <code style="color:#8bf3b3;">${escapeHtml(s.public_addr || '')}</code>
+                                    </div>
+                                    ${s.connected ? '' : `<button type="button" class="modal-btn cancel" style="font-size:11px;padding:3px 9px;" onclick="connectPoolNodeFromModal('${escapeHtml(s.public_addr || '')}')">Connect</button>`}
+                                </div>
+                            `).join('');
+                        }
+                    }
+                }
             } catch (_) {
-                el.textContent = 'Could not load transports.';
+                if (el) el.textContent = 'Could not load transports.';
             }
         }
 
-        async function attachSecondaryTransport() {
-            const kind = document.getElementById('attach-transport-kind').value;
-            const target = (document.getElementById('attach-transport-target').value || '').trim();
-            const dial = (document.getElementById('attach-modem-dial').value || '').trim();
-            const st = document.getElementById('attach-transport-status');
+        async function attachTransportLayer(kind) {
+            const st = document.getElementById(`tp-status-${kind}`);
+            let target = '';
+            let mtu = null;
+            let bandwidth = null;
+            let dialNumber = null;
+            let autoAnswer = false;
+
+            if (kind === 'meshtastic') {
+                target = (document.getElementById('tp-mesh-target')?.value || '').trim();
+                mtu = 200;
+                bandwidth = 'low';
+            } else if (kind === 'kiss') {
+                target = (document.getElementById('tp-kiss-target')?.value || '').trim();
+                mtu = parseInt(document.getElementById('tp-kiss-mtu')?.value || '256', 10) || 256;
+                bandwidth = document.getElementById('tp-kiss-bw')?.value || 'low';
+            } else if (kind === 'modem') {
+                target = (document.getElementById('tp-modem-target')?.value || '').trim();
+                mtu = parseInt(document.getElementById('tp-modem-mtu')?.value || '512', 10) || 512;
+                const mode = document.querySelector('input[name="tp-modem-mode"]:checked')?.value || 'answer';
+                autoAnswer = mode === 'answer';
+                if (!autoAnswer) {
+                    dialNumber = (document.getElementById('tp-modem-dial')?.value || '').trim();
+                }
+            } else if (kind === 'bluetooth') {
+                target = (document.getElementById('tp-bt-target')?.value || '').trim();
+                mtu = parseInt(document.getElementById('tp-bt-mtu')?.value || '512', 10) || 512;
+                bandwidth = 'low';
+            } else if (kind === 'pipe') {
+                target = (document.getElementById('tp-pipe-target')?.value || '').trim();
+                mtu = parseInt(document.getElementById('tp-pipe-mtu')?.value || '512', 10) || 512;
+                bandwidth = document.getElementById('tp-pipe-bw')?.value || 'low';
+            }
+
             if (!target) {
-                st.style.color = 'var(--red)';
-                st.textContent = 'Enter a target host:port, serial device, or command.';
+                if (st) {
+                    st.style.color = 'var(--red)';
+                    st.textContent = 'Enter a target host:port, serial device, or command first.';
+                }
                 return;
             }
-            st.style.color = 'var(--text-muted)';
-            st.textContent = `Connecting ${kind} transport to ${target}...`;
+            if (kind === 'modem' && !autoAnswer && !dialNumber) {
+                if (st) {
+                    st.style.color = 'var(--red)';
+                    st.textContent = 'Enter a phone number for Dial Out (ATDT) or switch to Auto-Answer.';
+                }
+                return;
+            }
+            if (st) {
+                st.style.color = 'var(--text-muted)';
+                st.textContent = `Connecting ${kind} transport to ${target}...`;
+            }
             try {
                 const res = await fetch('/api/transports/attach', {
                     method: 'POST',
@@ -11729,23 +12838,28 @@
                     body: JSON.stringify({
                         kind,
                         target,
-                        dial_number: dial || null,
-                        auto_answer: kind === 'modem' && !dial,
+                        dial_number: dialNumber,
+                        auto_answer: autoAnswer,
+                        mtu,
+                        bandwidth,
                     }),
                 });
                 const d = await res.json();
                 if (res.ok && d.success) {
-                    st.style.color = 'var(--green)';
-                    st.textContent = `✅ Attached ${d.kind} (${d.target})!`;
-                    document.getElementById('attach-transport-target').value = '';
+                    if (st) {
+                        st.style.color = 'var(--green)';
+                        st.textContent = `✅ Attached ${d.kind} (${d.target})!`;
+                    }
                     loadTransportsList();
-                } else {
+                } else if (st) {
                     st.style.color = 'var(--red)';
                     st.textContent = d.error || 'Failed to attach transport.';
                 }
             } catch (_) {
-                st.style.color = 'var(--red)';
-                st.textContent = 'Network error attaching transport.';
+                if (st) {
+                    st.style.color = 'var(--red)';
+                    st.textContent = 'Network error attaching transport.';
+                }
             }
         }
 
@@ -11767,14 +12881,8 @@
                     return;
                 }
                 const blob = await res.blob();
-                const url = URL.createObjectURL(blob);
-                const player = document.getElementById('acoustic-audio-player');
-                const dl = document.getElementById('acoustic-wav-download');
-                player.src = url;
-                dl.href = url;
-                meta.textContent = `${res.headers.get('x-pirate-baud') || baud} baud · ${res.headers.get('x-pirate-chunks') || 1} PRLP chunk(s) · ${res.headers.get('x-pirate-duration') || '?'}s`;
-                wrap.classList.remove('auth-hidden');
-                player.play().catch(() => {});
+                const metaText = `${res.headers.get('x-pirate-baud') || baud} baud · ${res.headers.get('x-pirate-chunks') || 1} AEAD chunk(s) · ${res.headers.get('x-pirate-duration') || '?'}s`;
+                await playWavBlobToSelectedOutput(blob, metaText);
             } catch (_) {
                 alert('Error generating Bell 202 AFSK audio.');
             }
@@ -11862,7 +12970,14 @@
                 return;
             }
             try {
-                const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+                const selectedIn = document.getElementById('acoustic-browser-in')?.value || '';
+                const audioConstraints = {
+                    echoCancellation: false,
+                    noiseSuppression: false,
+                    autoGainControl: false,
+                };
+                if (selectedIn) audioConstraints.deviceId = { exact: selectedIn };
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
                 const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
                 const src = ctx.createMediaStreamSource(stream);
                 const proc = ctx.createScriptProcessor(4096, 1, 1);
@@ -11907,7 +13022,7 @@
                     const action = n.url === '#devices'
                         ? `<button type="button" class="modal-btn confirm" style="font-size:11px;padding:4px 8px;" onclick="document.getElementById('modal-notifs').classList.remove('open'); openDevicesModal();">Review</button>`
                         : n.url === '#dm'
-                        ? `<button type="button" class="modal-btn confirm" style="font-size:11px;padding:4px 8px;" onclick="document.getElementById('modal-notifs').classList.remove('open');">Open DMs</button>`
+                        ? `<button type="button" class="modal-btn confirm" style="font-size:11px;padding:4px 8px;" onclick="document.getElementById('modal-notifs').classList.remove('open'); switchToDmView();">Open DMs</button>`
                         : `<a href="${escapeHtml(n.url || '/portal')}" class="modal-btn confirm" style="font-size:11px;padding:4px 8px;text-decoration:none;">Open →</a>`;
                     return `<div style="background:#12141a;border:1px solid #2b2f3b;border-radius:9px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
                         <div>
@@ -12464,6 +13579,37 @@
             document.getElementById('auth-gate-overlay').classList.remove('auth-hidden');
         }
 
+        async function refreshSpacesLive() {
+            try {
+                const res = await fetch('/api/spaces');
+                if (!res.ok) return;
+                const fresh = await res.json();
+                if (!Array.isArray(fresh) || fresh.length === 0) return;
+                const prevSig = spacesData.map(s => s.id + ':' + (s.channels || []).length).join(',');
+                const nextSig = fresh.map(s => s.id + ':' + (s.channels || []).length).join(',');
+                spacesData = fresh;
+                if (prevSig !== nextSig) {
+                    if (typeof renderSpacesRail === 'function') renderSpacesRail();
+                    if (typeof renderChannels === 'function') renderChannels();
+                }
+                renderMembers();
+            } catch (e) {}
+        }
+
+        function maybeOpenHashModal() {
+            const h = window.location.hash;
+            if (h === '#transports') {
+                openTransportsModal('acoustic');
+            } else if (h === '#plank' && typeof switchToPlankView === 'function') {
+                switchToPlankView();
+            } else if (h === '#tortuga' && typeof switchToTortugaView === 'function') {
+                switchToTortugaView();
+            } else if (h === '#dm' && typeof switchToDmView === 'function') {
+                switchToDmView();
+            }
+        }
+        window.addEventListener('hashchange', maybeOpenHashModal);
+
         initAuthGate().then((isSignedIn) => {
             if (isSignedIn) {
                 switchToHomeLandingView();
@@ -12473,7 +13619,11 @@
                 loadGifs();
                 loadBridgeStatus();
                 pollAuthHeartbeat();
+                pollVoiceRoomsSidebar();
+                maybeOpenHashModal();
                 setInterval(loadMessages, 2500);
+                setInterval(refreshSpacesLive, 5000);
+                setInterval(pollVoiceRoomsSidebar, 2200);
                 setInterval(pollAuthHeartbeat, 6000);
             }
         });

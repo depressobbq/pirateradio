@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PiratePedia • Peer-Hosted Encyclopedia</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#101418; --panel:#181e24; --border:#2b3540; --text:#e8edf2; --muted:#9aa7b4; --link:#6cb4ff; --accent:#3366cc; }
     * { box-sizing:border-box; }
@@ -26,7 +28,7 @@
     .hidden { display:none !important; }
   </style>
 </head>
-<body>
+<body data-pr-app="wiki">
   <header>
     <div class="brand">📚 PiratePedia <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P Collaborative Wiki</span></div>
     <div class="nav">
@@ -92,22 +94,30 @@
     let currentSlug = null;
     let currentArticle = null;
     let cachedArticles = [];
+    let currentRevisions = [];
     const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
 
     function renderWikiMarkdown(md) {
-      let html = esc(md || '');
-      html = html.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
+      const codeBlocks = [];
+      let raw = String(md || '').replace(/```([\s\S]*?)```/g, (_, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push(`<pre><code>${esc(code.trim())}</code></pre>`);
+        return `\x00CODEBLOCK_${idx}\x00`;
+      });
+      let html = esc(raw);
+      html = html.replace(/\[\[([^\]]+)\]\]/g, (_, target) => {
+        const slug = target.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'article';
+        return `<a href="#" data-wiki-slug="${esc(slug)}" data-wiki-title="${target}">${target}</a>`;
+      });
       html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
       html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
       html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
       html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
       html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-      html = html.replace(/`([^`]+)`/g, '<code style="background:#0c1014;padding:2px 5px;border-radius:4px;">$1</code>');
-      html = html.replace(/\[\[([^\]]+)\]\]/g, (_, target) => {
-        const slug = target.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-        return `<a href="#" onclick="openArticle('${slug}', '${esc(target)}'); return false;">${target}</a>`;
-      });
-      return html.replace(/\n\n+/g, '</p><p>').replace(/\n/g, '<br>');
+      html = html.replace(/`([^`]+)`/g, '<code style="background:var(--panel2,rgba(0,0,0,0.22));padding:2px 5px;border-radius:4px;">$1</code>');
+      html = html.replace(/\n\n+/g, '</p><p>').replace(/\n/g, '<br>');
+      html = html.replace(/\x00CODEBLOCK_(\d+)\x00/g, (_, i) => codeBlocks[Number(i)] || '');
+      return html;
     }
 
     function showView(name) {
@@ -125,12 +135,24 @@
         return;
       }
       box.innerHTML = cachedArticles.map(a => `
-        <div class="article-row" onclick="openArticle('${esc(a.slug)}')">
+        <div class="article-row" data-wiki-slug="${esc(a.slug)}">
           <div style="color:var(--link);font-weight:700;font-size:1.05rem;">${esc(a.title)} <span style="font-size:0.78rem;color:var(--muted);font-weight:400;">[${esc(a.category)}]</span></div>
           <div style="color:var(--muted);font-size:0.86rem;margin-top:4px;">${esc(a.snippet)}...</div>
         </div>
       `).join('');
     }
+
+    document.getElementById('article-list').addEventListener('click', e => {
+      const row = e.target.closest('.article-row[data-wiki-slug]');
+      if (row) openArticle(row.getAttribute('data-wiki-slug'));
+    });
+    document.getElementById('art-body').addEventListener('click', e => {
+      const link = e.target.closest('a[data-wiki-slug]');
+      if (link) {
+        e.preventDefault();
+        openArticle(link.getAttribute('data-wiki-slug'), link.getAttribute('data-wiki-title') || '');
+      }
+    });
 
     async function openArticle(slug, fallbackTitle = '') {
       currentSlug = slug;
@@ -139,7 +161,9 @@
         startEditor(slug, fallbackTitle || slug.replace(/_/g, ' '), 'General', `# ${fallbackTitle || slug}\n\nWrite this article...`);
         return;
       }
+      if (!res.ok) return;
       const data = await res.json();
+      if (!data.article) return;
       currentArticle = data.article;
       showView('read-view');
       document.getElementById('history-card').classList.add('hidden');
@@ -159,7 +183,6 @@
       `).join('');
     }
 
-    let currentRevisions = [];
     function restoreRevByIdx(idx) {
       if (currentRevisions[idx]) restoreRev(currentRevisions[idx]);
     }
@@ -195,7 +218,7 @@
       const title = document.getElementById('ed-title').value.trim();
       const markdown = document.getElementById('ed-md').value;
       if (!title || !markdown.trim()) return;
-      const slug = currentSlug || title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      const slug = currentSlug || title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || ('article_' + Date.now());
       const res = await fetch('/api/wiki/article/' + encodeURIComponent(slug) + '/edit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -206,8 +229,9 @@
           markdown
         })
       });
-      const data = await res.json();
-      if (data.slug) openArticle(data.slug);
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.slug) openArticle(data.slug);
+      else alert(data.error || `Failed to save article (${res.status})`);
     };
     document.getElementById('wiki-q').oninput = () => { showView('index-view'); loadIndex(); };
     loadIndex();

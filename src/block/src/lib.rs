@@ -12,8 +12,10 @@ use thiserror::Error;
 pub mod crypto;
 pub use blake3;
 pub use crypto::{
-    aead_decrypt, aead_encrypt, decrypt_dm_content, derive_transport_session_keys, ed25519_ecdh,
-    encrypt_dm_content, seq_to_nonce, CryptoError, EphemeralX25519, E2EE_DM_PREFIX,
+    aead_decrypt, aead_encrypt, decrypt_dm_content, derive_prlp_link_key,
+    derive_transport_session_keys, ed25519_ecdh, encrypt_dm_content, open_prlp_payload,
+    random_aead_nonce, seal_prlp_payload, seq_to_nonce, CryptoError, EphemeralX25519,
+    E2EE_DM_PREFIX, PRLP_ENC_VERSION_TAG,
 };
 
 /// Verifies an Ed25519 signature over arbitrary bytes using a 32-byte public key.
@@ -198,6 +200,93 @@ impl DirectoryManifest {
     }
 }
 
+/// Standard broadband swarm chunk size (512 KiB).
+/// Assets larger than `CHUNK_SIZE` are split into independent BLAKE3-verified chunk blocks
+/// referenced by a `ChunkManifest` root block so multiple peers can serve chunks in parallel
+/// and browsers can perform instant HTTP Range seeking without downloading the full file.
+pub const CHUNK_SIZE: usize = 512 * 1024;
+
+/// Compact chunk size (8 KiB) for nodes operating over low-bandwidth links
+/// (LoRa / Meshtastic / KISS TNC / Hayes Dial-Up POTS / Bell 202 Acoustic / `pipe://`),
+/// allowing small/medium assets to be aggregated simultaneously across radio AND IP links.
+pub const LOW_BW_CHUNK_SIZE: usize = 8 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChunkManifest {
+    pub total_size: u64,
+    pub chunk_size: u32,
+    pub mime_type: String,
+    pub chunks: Vec<[u8; 32]>,
+}
+
+impl ChunkManifest {
+    pub const MAGIC: &'static [u8; 6] = b"PRCM1\n";
+
+    pub fn is_manifest(bytes: &[u8]) -> bool {
+        bytes.len() >= Self::MAGIC.len() && &bytes[..Self::MAGIC.len()] == Self::MAGIC
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>, BlockError> {
+        let mut out = Vec::from(Self::MAGIC.as_slice());
+        let payload = bincode::serialize(self)
+            .map_err(|e| BlockError::SerializationError(e.to_string()))?;
+        out.extend_from_slice(&payload);
+        Ok(out)
+    }
+
+    pub fn try_decode(bytes: &[u8]) -> Option<Self> {
+        if !Self::is_manifest(bytes) {
+            return None;
+        }
+        let manifest: Self = bincode::deserialize(&bytes[Self::MAGIC.len()..]).ok()?;
+        if manifest.chunk_size == 0 || manifest.chunks.is_empty() {
+            return None;
+        }
+        Some(manifest)
+    }
+
+    /// Splits raw asset bytes into `(root_block, chunk_blocks)` using the standard 512 KiB chunk size.
+    pub fn split_asset(
+        data: Vec<u8>,
+        mime_type: impl Into<String>,
+    ) -> Result<(Block, Vec<Block>), BlockError> {
+        Self::split_asset_with_chunk_size(data, mime_type, CHUNK_SIZE)
+    }
+
+    /// Splits raw asset bytes into `(root_block, chunk_blocks)` with a caller-selected chunk size
+    /// (e.g., `CHUNK_SIZE` = 512 KiB for broadband IP, or `LOW_BW_CHUNK_SIZE` = 8 KiB when
+    /// low-bandwidth radio/modem transports are active).
+    /// - If `data.len() <= chunk_size`, returns a single direct `Block` and an empty chunk vec.
+    /// - If `data.len() > chunk_size`, splits into `chunk_size` BLAKE3 blocks and returns
+    ///   `(manifest_root_block, chunk_blocks)`.
+    pub fn split_asset_with_chunk_size(
+        data: Vec<u8>,
+        mime_type: impl Into<String>,
+        chunk_size: usize,
+    ) -> Result<(Block, Vec<Block>), BlockError> {
+        let effective_chunk_size = chunk_size.max(1024);
+        if data.len() <= effective_chunk_size {
+            return Ok((Block::new(data)?, Vec::new()));
+        }
+        let total_size = data.len() as u64;
+        let mut chunk_blocks = Vec::with_capacity(data.len().div_ceil(effective_chunk_size));
+        let mut chunk_cids = Vec::with_capacity(chunk_blocks.capacity());
+        for slice in data.chunks(effective_chunk_size) {
+            let blk = Block::new(slice.to_vec())?;
+            chunk_cids.push(blk.cid);
+            chunk_blocks.push(blk);
+        }
+        let manifest = Self {
+            total_size,
+            chunk_size: effective_chunk_size as u32,
+            mime_type: mime_type.into(),
+            chunks: chunk_cids,
+        };
+        let root_block = Block::new(manifest.encode()?)?;
+        Ok((root_block, chunk_blocks))
+    }
+}
+
 pub fn infer_mime_type(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".html") || lower.ends_with(".htm") {
@@ -218,6 +307,8 @@ pub fn infer_mime_type(path: &str) -> &'static str {
         "image/svg+xml"
     } else if lower.ends_with(".webp") {
         "image/webp"
+    } else if lower.ends_with(".avif") {
+        "image/avif"
     } else if lower.ends_with(".ico") {
         "image/x-icon"
     } else if lower.ends_with(".mp4") {
@@ -230,6 +321,10 @@ pub fn infer_mime_type(path: &str) -> &'static str {
         "audio/ogg"
     } else if lower.ends_with(".wav") {
         "audio/wav"
+    } else if lower.ends_with(".flac") {
+        "audio/flac"
+    } else if lower.ends_with(".m4a") {
+        "audio/mp4"
     } else if lower.ends_with(".pdf") {
         "application/pdf"
     } else if lower.ends_with(".zip") {
@@ -793,6 +888,12 @@ impl DirectMessageEnvelope {
     }
 
     pub fn to_direct_message(&self, is_read: bool) -> DirectMessage {
+        // Normalize Unix seconds -> Unix milliseconds so incoming DMs sort identically with local DMs
+        let ts_ms = if self.timestamp < 10_000_000_000 {
+            self.timestamp.saturating_mul(1000)
+        } else {
+            self.timestamp
+        };
         DirectMessage {
             id: self.id.clone(),
             from_pubkey: self.from_pubkey.clone(),
@@ -801,7 +902,7 @@ impl DirectMessageEnvelope {
             to_handle: self.to_handle.clone(),
             content: self.content.clone(),
             attachment: self.attachment.clone(),
-            timestamp: self.timestamp,
+            timestamp: ts_ms,
             is_read,
         }
     }

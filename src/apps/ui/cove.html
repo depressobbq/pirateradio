@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>The Cove • Peer-Hosted Forum</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#0b1416; --panel:#131f23; --border:#25353c; --text:#f1f5f7; --muted:#8ba2ad; --orange:#ff4500; --blue:#7193ff; }
     * { box-sizing:border-box; }
@@ -31,7 +33,7 @@
     .modal { width:min(560px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
   </style>
 </head>
-<body>
+<body data-pr-app="cove">
   <header>
     <div class="brand">🏴 The Cove <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P Community Forums</span></div>
     <div class="nav">
@@ -135,10 +137,22 @@
       ).join('');
     }
 
+    function safeHref(url) {
+      const u = String(url || '').trim();
+      if (u.startsWith('https://') || u.startsWith('http://') || u.startsWith('/')) return esc(u);
+      return '#';
+    }
+
     function selectComm(name) {
       currentComm = name;
+      currentPostId = null;
       document.getElementById('thread-view').classList.add('hidden');
       document.getElementById('feed-view').classList.remove('hidden');
+      document.querySelectorAll('.sidebar .comm-item').forEach(el => el.classList.remove('active'));
+      if (!name) {
+        const allItem = document.querySelector('.sidebar > .comm-item');
+        if (allItem) allItem.classList.add('active');
+      }
       loadCommunities();
       loadPosts();
     }
@@ -231,7 +245,7 @@
           <div style="flex:1;">
             <div style="font-size:0.82rem;color:var(--muted);"><strong>c/${esc(p.community)}</strong> • @${esc(p.author_handle)}</div>
             <h2 style="margin:6px 0;">${esc(p.title)}</h2>
-            ${p.link_url ? `<p><a href="${esc(p.link_url)}" target="_blank" rel="noopener" style="color:var(--blue);">${esc(p.link_url)}</a></p>` : ''}
+            ${p.link_url ? `<p><a href="${safeHref(p.link_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--blue);">${esc(p.link_url)}</a></p>` : ''}
             ${p.image_url ? `<img src="${esc(p.image_url)}" style="max-width:100%;max-height:480px;border-radius:8px;margin:8px 0;" />` : ''}
             <div style="white-space:pre-wrap;line-height:1.55;">${esc(p.body)}</div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);align-items:center;">

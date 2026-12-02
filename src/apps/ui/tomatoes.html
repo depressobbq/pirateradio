@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Rotten Barnacles • Peer Critics &amp; Community Ratings</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#0f1318; --panel:#181e27; --border:#2b3544; --text:#f3f5f8; --muted:#9aa6b8; --accent:#e11d48; --teal:#14b8a6; --amber:#f59e0b; }
     * { box-sizing:border-box; }
@@ -31,7 +33,7 @@
     .modal { width:min(520px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
   </style>
 </head>
-<body>
+<body data-pr-app="tomatoes">
   <header>
     <div class="brand">🐚 Rotten Barnacles <span style="font-size:0.78rem;color:#2dd4bf;font-weight:700;">Everyone's a Critic • Zero Paid Shills</span></div>
     <div class="nav">
@@ -107,8 +109,9 @@
   <script>
     let currentSlug = null;
     const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    const safeBlob = u => (window.PirateShell && window.PirateShell.safeBlobUrl ? window.PirateShell.safeBlobUrl(u) : (/^\/blob\/[a-fA-F0-9]{64}$/.test(String(u||'')) ? u : ''));
     function scoreBadge(score, label) {
-      if (score === null || score === undefined) return `<span class="score-pill unrated">🧭 ${label}</span>`;
+      if (score === null || score === undefined) return `<span class="score-pill unrated">🧭 ${esc(label)}</span>`;
       const cls = score >= 60 ? 'seaworthy' : 'barnacle';
       const ico = score >= 75 ? '⚓' : (score >= 60 ? '🌊' : '🐚');
       return `<span class="score-pill ${cls}">${ico} ${score}%</span>`;
@@ -124,9 +127,11 @@
         grid.innerHTML = '<div style="color:var(--muted);grid-column:1/-1;padding:24px;">No titles in peer catalog yet. Click <strong>+ Add Title</strong> to review the first movie, show, game, or album!</div>';
         return;
       }
-      grid.innerHTML = data.titles.map(t => `
-        <div class="tcard" onclick="openTitle('${esc(t.slug)}')">
-          ${t.poster_url ? `<img class="poster" src="${esc(t.poster_url)}" alt="">` : `<div class="poster">🎬</div>`}
+      grid.innerHTML = data.titles.map(t => {
+        const poster = safeBlob(t.poster_url);
+        return `
+        <div class="tcard" data-title-slug="${esc(t.slug)}">
+          ${poster ? `<img class="poster" src="${esc(poster)}" alt="">` : `<div class="poster">🎬</div>`}
           <div style="padding:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
               ${scoreBadge(t.peer_score ?? t.overall_score, 'Unrated')}
@@ -136,21 +141,32 @@
             <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;">${esc(t.verdict)} (${t.review_count} peer critic${t.review_count === 1 ? '' : 's'})</div>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
+    document.getElementById('titles-grid').addEventListener('click', e => {
+      const card = e.target.closest('.tcard[data-title-slug]');
+      if (card) openTitle(card.getAttribute('data-title-slug'));
+    });
 
     async function openTitle(slug) {
       currentSlug = slug;
       document.getElementById('catalog-view').classList.add('hidden');
       document.getElementById('detail-view').classList.remove('hidden');
       const res = await fetch('/api/tomatoes/title/' + encodeURIComponent(slug));
+      if (!res.ok) {
+        document.getElementById('title-hero').innerHTML = `<div style="color:var(--muted);">Title not found (HTTP ${res.status}).</div>`;
+        return;
+      }
       const data = await res.json();
       const t = data.title;
+      if (!t) return;
+      const poster = safeBlob(t.poster_url);
       const score = t.peer_score ?? t.overall_score;
       const verdictCls = score === null || score === undefined ? 'unrated' : (score >= 60 ? 'seaworthy' : 'barnacle');
       document.getElementById('title-hero').innerHTML = `
         <div style="width:180px;flex-shrink:0;">
-          ${t.poster_url ? `<img class="poster" style="border-radius:8px;" src="${esc(t.poster_url)}" alt="">` : `<div class="poster" style="border-radius:8px;">🎬</div>`}
+          ${poster ? `<img class="poster" style="border-radius:8px;" src="${esc(poster)}" alt="">` : `<div class="poster" style="border-radius:8px;">🎬</div>`}
         </div>
         <div style="flex:1;min-width:240px;">
           <h2 style="margin:0 0 6px;">${esc(t.title)} <span style="color:var(--muted);font-weight:400;">(${t.year})</span></h2>
@@ -160,7 +176,7 @@
             <div><div style="font-size:0.75rem;color:var(--muted);margin-bottom:4px;">VERDICT</div><span class="score-pill ${verdictCls}">${esc(t.verdict)}</span></div>
             <div><div style="font-size:0.75rem;color:var(--muted);margin-bottom:4px;">REVIEWS</div><span class="score-pill unrated">${t.review_count} signed peer${t.review_count === 1 ? '' : 's'}</span></div>
           </div>
-          <p style="line-height:1.5;color:#ddd;">${esc(t.synopsis || 'No synopsis provided.')}</p>
+          <p style="line-height:1.5;color:var(--text);">${esc(t.synopsis || 'No synopsis provided.')}</p>
         </div>
       `;
       document.getElementById('reviews-list').innerHTML = (data.reviews || []).map(r => `
@@ -183,31 +199,43 @@
     document.getElementById('btn-create-title').onclick = async () => {
       const title = document.getElementById('nt-title').value.trim();
       if (!title) return;
-      let poster_cid = null;
-      const posterFile = document.getElementById('nt-poster').files[0];
-      if (posterFile) {
-        const fd = new FormData();
-        fd.append('poster', posterFile);
-        const upRes = await fetch('/api/upload/image', { method: 'POST', body: fd });
-        const upData = await upRes.json();
-        if (upData.success) poster_cid = upData.cid;
+      try {
+        let poster_cid = null;
+        const posterFile = document.getElementById('nt-poster').files[0];
+        if (posterFile) {
+          const fd = new FormData();
+          fd.append('poster', posterFile);
+          const upRes = await fetch('/api/upload/image', { method: 'POST', body: fd });
+          const upData = await upRes.json().catch(() => ({}));
+          if (upRes.ok && upData.success) poster_cid = upData.cid;
+          else alert(upData.error || 'Poster upload failed; publishing title without poster.');
+        }
+        const rawYear = parseInt(document.getElementById('nt-year').value, 10) || 2026;
+        const year = Math.max(1888, Math.min(2100, rawYear));
+        const res = await fetch('/api/tomatoes/titles/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title,
+            year,
+            media_type: document.getElementById('nt-type').value,
+            genre: document.getElementById('nt-genre').value.trim(),
+            synopsis: document.getElementById('nt-synopsis').value.trim(),
+            poster_cid
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { alert(data.error || `Failed to create title (${res.status})`); return; }
+        document.getElementById('nt-title').value = '';
+        document.getElementById('nt-genre').value = '';
+        document.getElementById('nt-synopsis').value = '';
+        document.getElementById('nt-poster').value = '';
+        document.getElementById('modal-add-title').classList.add('hidden');
+        if (data.slug) openTitle(data.slug);
+        else loadCatalog();
+      } catch (e) {
+        alert('Error creating title: ' + (e.message || e));
       }
-      const res = await fetch('/api/tomatoes/titles/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title,
-          year: parseInt(document.getElementById('nt-year').value, 10) || 2026,
-          media_type: document.getElementById('nt-type').value,
-          genre: document.getElementById('nt-genre').value.trim(),
-          synopsis: document.getElementById('nt-synopsis').value.trim(),
-          poster_cid
-        })
-      });
-      const data = await res.json();
-      document.getElementById('modal-add-title').classList.add('hidden');
-      if (data.slug) openTitle(data.slug);
-      else loadCatalog();
     };
     document.getElementById('btn-submit-review').onclick = async () => {
       const score = Math.max(0, Math.min(100, parseInt(document.getElementById('rev-score').value, 10) || 0));

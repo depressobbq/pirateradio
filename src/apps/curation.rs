@@ -533,10 +533,16 @@ pub async fn api_curation_mute_handler(
         let guard = state.lock().unwrap();
         let mut p = load_prefs(&guard.vault);
 
-        // Attempt to resolve handle -> pubkey via local PNS claims or known profiles
+        // Attempt to resolve handle -> pubkey via PNS claims, synced user profiles, or message authors
         if pk.is_empty() && !clean_handle.is_empty() {
             if let Ok(Some(claim)) = guard.vault.resolve_pns_claim(&clean_handle) {
                 pk = to_hex(&claim.owner_pubkey);
+            } else if let Ok(Some(prof)) = guard.vault.get_user_profile_by_handle(&clean_handle) {
+                pk = to_hex(&prof.pubkey);
+            } else if let Some((author_pk, _)) =
+                guard.vault.find_author_pubkey_by_handle(&clean_handle)
+            {
+                pk = to_hex(&author_pk);
             }
         }
 

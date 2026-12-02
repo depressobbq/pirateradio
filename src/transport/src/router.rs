@@ -19,6 +19,7 @@ pub struct TransportDescriptor {
     pub bandwidth: String,
     pub mtu: usize,
     pub active: bool,
+    pub encrypted: bool,
 }
 
 struct RegisteredLink {
@@ -81,8 +82,9 @@ impl TransportHub {
         })
         .abort_handle();
 
+        let id_str = id.into();
         let descriptor = TransportDescriptor {
-            id: id.into(),
+            id: id_str.clone(),
             kind: kind.into(),
             target: target.into(),
             bandwidth: match bandwidth_class {
@@ -91,9 +93,19 @@ impl TransportHub {
             },
             mtu,
             active: true,
+            encrypted: true,
         };
 
         let mut links = self.links.lock().unwrap();
+        // Replace any existing link with the same ID cleanly (aborting its old forwarder).
+        links.retain(|existing| {
+            if existing.descriptor.id == id_str {
+                existing.forward_task.abort();
+                false
+            } else {
+                true
+            }
+        });
         links.push(RegisteredLink {
             descriptor,
             bandwidth_class,
@@ -101,6 +113,21 @@ impl TransportHub {
             adapter,
             forward_task: handle,
         });
+    }
+
+    /// Unregisters and stops a secondary transport link by its `id`.
+    pub fn unregister(&self, id: &str) -> bool {
+        let mut links = self.links.lock().unwrap();
+        let before = links.len();
+        links.retain(|l| {
+            if l.descriptor.id == id {
+                l.forward_task.abort();
+                false
+            } else {
+                true
+            }
+        });
+        links.len() < before
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<TransportEvent> {
@@ -132,5 +159,19 @@ impl TransportHub {
     pub fn list_descriptors(&self) -> Vec<TransportDescriptor> {
         let links = self.links.lock().unwrap();
         links.iter().map(|l| l.descriptor.clone()).collect()
+    }
+
+    /// Returns `true` if at least one secondary transport (LoRa, Meshtastic, Modem, Pipe, etc.) is active.
+    pub fn has_secondary_links(&self) -> bool {
+        let links = self.links.lock().unwrap();
+        !links.is_empty()
+    }
+
+    /// Returns `true` if any registered secondary transport is classified as `LowBandwidth`.
+    pub fn has_low_bandwidth_links(&self) -> bool {
+        let links = self.links.lock().unwrap();
+        links
+            .iter()
+            .any(|l| l.bandwidth_class == BandwidthClass::LowBandwidth)
     }
 }

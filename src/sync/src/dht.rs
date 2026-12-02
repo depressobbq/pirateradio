@@ -67,13 +67,22 @@ impl DhtBridge {
         }
     }
 
+    /// Returns a snapshot of all tracked peers sorted by health score descending.
+    pub fn peer_health_snapshot(&self) -> Vec<PeerHealth> {
+        let mut list: Vec<PeerHealth> = self.peers.values().cloned().collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a.score));
+        list
+    }
+
     pub fn record_success(&mut self, addr: &PeerAddress) {
         if let Some(peer) = self.peers.get_mut(addr) {
             peer.record_success();
         } else {
-            let mut health = PeerHealth::new(addr.clone());
-            health.record_success();
-            self.peers.insert(addr.clone(), health);
+            // Enforce max_peers cap even when recording success for a brand-new peer
+            self.add_peer(addr.clone());
+            if let Some(peer) = self.peers.get_mut(addr) {
+                peer.record_success();
+            }
         }
     }
 

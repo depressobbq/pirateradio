@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PirateLive • Peer-Hosted Live Streaming</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#0e0e10; --panel:#18181b; --border:#2f2f35; --text:#efeff1; --muted:#adadb8; --purple:#9147ff; --red:#eb0400; }
     * { box-sizing:border-box; }
@@ -39,7 +41,7 @@
     .hidden { display:none !important; }
   </style>
 </head>
-<body>
+<body data-pr-app="live">
   <header>
     <div class="brand">🟣 PirateLive <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P WebRTC Live Streaming</span></div>
     <div class="nav">
@@ -118,7 +120,18 @@
   <script>
     const MY_HANDLE = '__PIRATE_HANDLE__';
     const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
-    const ICE_CFG = { iceServers: [{ urls: `stun:${window.location.hostname}:3478` }, { urls: 'stun:stun.l.google.com:19302' }] };
+    const ICE_CFG = (() => {
+      const servers = [
+        { urls: 'stun:157.245.173.170:3478' },
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+      ];
+      const h = window.location.hostname;
+      if (h && h !== '127.0.0.1' && h !== 'localhost' && h !== '::1') {
+        servers.unshift({ urls: `stun:${h}:3478` });
+      }
+      return { iceServers: servers };
+    })();
 
     let currentStreams = [];
     let liveActiveTab = 'all';
@@ -129,6 +142,7 @@
     let pendingIce = {};
     let processedSignals = new Set();
     let signalTimer = null;
+    let pollInFlight = false;
     let heartbeatTimer = null;
     let chatTimer = null;
     let joinRetryTimer = null;
@@ -357,7 +371,8 @@
       pill.className = activeRoom.is_live ? 'live-pill' : 'off-pill';
       const vid = document.getElementById('live-video');
       vid.srcObject = null;
-      lastSignalTs = Math.max(0, Math.floor(Date.now() / 1000) - 10);
+      // /api/call/poll uses Unix MILLISECONDS! Start 5s back to catch immediate handshake responses without replaying old sessions.
+      lastSignalTs = Math.max(0, Date.now() - 5000);
       loadChat();
       clearInterval(chatTimer);
       chatTimer = setInterval(loadChat, 2500);
@@ -365,20 +380,31 @@
 
     function startPolling() {
       clearInterval(signalTimer);
+      pollInFlight = false;
       const pollOnce = async () => {
-        if (!activeRoom) return;
+        if (!activeRoom || pollInFlight) return;
+        pollInFlight = true;
         try {
           const res = await fetch(`/api/call/poll?call_id=${encodeURIComponent(activeRoom.call_room)}&handle=${encodeURIComponent(MY_HANDLE)}&since=${lastSignalTs}`);
           const sigs = await res.json();
           for (const s of sigs) {
-            if (s.from_handle === MY_HANDLE) continue;
+            if (s.timestamp > lastSignalTs) lastSignalTs = s.timestamp;
+            if ((s.from_handle || '').toLowerCase() === MY_HANDLE.toLowerCase()) continue;
             const sigKey = `${s.timestamp}|${s.from_handle}|${s.to_handle}|${s.signal_type}|${s.payload}`;
             if (processedSignals.has(sigKey)) continue;
             processedSignals.add(sigKey);
-            if (s.timestamp > lastSignalTs) lastSignalTs = s.timestamp;
+            if (processedSignals.size > 1500) {
+              processedSignals.clear();
+            }
 
             if (isBroadcaster && s.signal_type === 'viewer_join') {
               await createBroadcasterPeer(s.from_handle);
+            } else if (isBroadcaster && s.signal_type === 'bye') {
+              if (peers[s.from_handle]) {
+                try { peers[s.from_handle].close(); } catch {}
+                delete peers[s.from_handle];
+                delete pendingIce[s.from_handle];
+              }
             } else if (!isBroadcaster && s.signal_type === 'offer') {
               clearInterval(joinRetryTimer);
               await handleViewerOffer(s.from_handle, JSON.parse(s.payload));
@@ -399,10 +425,12 @@
               }
             }
           }
-        } catch {}
+        } catch {} finally {
+          pollInFlight = false;
+        }
       };
       pollOnce();
-      signalTimer = setInterval(pollOnce, 1000);
+      signalTimer = setInterval(pollOnce, 900);
     }
 
     async function flushPendingIce(peerHandle, pc) {
@@ -424,8 +452,10 @@
       localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
       pc.onicecandidate = e => { if (e.candidate) sendSig(viewer, 'ice', e.candidate); };
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.connectionState === 'disconnected') {
+          try { pc.close(); } catch {}
           delete peers[viewer];
+          delete pendingIce[viewer];
         }
         const activeCount = Object.keys(peers).length;
         document.getElementById('rtc-status').textContent = activeCount > 0
@@ -442,6 +472,7 @@
       if (peers[host]) {
         try { peers[host].close(); } catch {}
       }
+      pendingIce[host] = [];
       const pc = new RTCPeerConnection(ICE_CFG);
       peers[host] = pc;
       pc.ontrack = e => {
@@ -484,7 +515,11 @@
     }
 
     async function leaveRoom(stopStream) {
+      if (activeRoom && !isBroadcaster) {
+        try { await sendSig(activeRoom.broadcaster_handle, 'bye', {}); } catch {}
+      }
       clearInterval(signalTimer); clearInterval(heartbeatTimer); clearInterval(chatTimer); clearInterval(joinRetryTimer);
+      pollInFlight = false;
       Object.values(peers).forEach(pc => { try { pc.close(); } catch {} });
       peers = {};
       pendingIce = {};

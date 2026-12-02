@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PirateTube • Peer-Hosted Video</title>
+  <link rel="stylesheet" href="/ui/theme.css" />
+  <script src="/ui/shell.js" defer></script>
   <style>
     :root { --bg:#0f0f0f; --panel:#1a1a1a; --border:#2e2e2e; --text:#f1f1f1; --muted:#aaa; --red:#ff0033; --teal:#14b8a6; --amber:#f59e0b; }
     * { box-sizing:border-box; }
@@ -44,7 +46,7 @@
     .hidden { display:none !important; }
   </style>
 </head>
-<body>
+<body data-pr-app="tube">
   <header>
     <div class="brand">📺 PirateTube <span style="font-size:0.75rem;color:var(--muted);font-weight:600;">P2P Video</span></div>
     <div class="nav">
@@ -170,13 +172,16 @@
     let currentVideos = [];
     let activeTab = 'for_you'; // 'for_you' | 'latest' | 'subs'
     let activeChannelPk = '';
+    let toastTimer = null;
     const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    const safeBlob = u => (window.PirateShell && window.PirateShell.safeBlobUrl ? window.PirateShell.safeBlobUrl(u) : (/^\/blob\/[a-fA-F0-9]{64}$/.test(String(u||'')) ? u : ''));
 
     function showToast(msg) {
       const el = document.getElementById('algo-toast');
       el.textContent = msg;
       el.classList.remove('hidden');
-      setTimeout(() => el.classList.add('hidden'), 3200);
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
     }
 
     async function loadSubscriptions() {
@@ -195,14 +200,18 @@
         return;
       }
       strip.innerHTML = `
-        <button class="sub-chip ${activeChannelPk === '' ? 'active' : ''}" onclick="filterSubChannel('')">All Subscribed (${subs.length})</button>
+        <button class="sub-chip ${activeChannelPk === '' ? 'active' : ''}" data-sub-pk="">All Subscribed (${subs.length})</button>
         ${subs.map(s => `
-          <button class="sub-chip ${activeChannelPk === s.channel_pubkey ? 'active' : ''}" onclick="filterSubChannel('${esc(s.channel_pubkey)}')">
+          <button class="sub-chip ${activeChannelPk === s.channel_pubkey ? 'active' : ''}" data-sub-pk="${esc(s.channel_pubkey)}">
             @${esc(s.channel_handle)} (${s.subscriber_count})
           </button>
         `).join('')}
       `;
     }
+    document.getElementById('subs-strip').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-sub-pk]');
+      if (btn) filterSubChannel(btn.getAttribute('data-sub-pk') || '');
+    });
 
     function filterSubChannel(pk) {
       activeChannelPk = pk;
@@ -246,14 +255,16 @@
           : '<div style="color:var(--muted);grid-column:1/-1;padding:24px;">No visible peer-hosted videos match your current filters.</div>';
         return;
       }
-      grid.innerHTML = currentVideos.map((v, idx) => `
-        <div class="vcard" onclick="watchVideo('${esc(v.id)}')">
-          ${v.thumbnail_url ? `<img class="thumb" src="${esc(v.thumbnail_url)}" alt="">` : `<div class="thumb">🎬</div>`}
+      grid.innerHTML = currentVideos.map((v, idx) => {
+        const thumbUrl = safeBlob(v.thumbnail_url);
+        return `
+        <div class="vcard" data-vid="${esc(v.id)}">
+          ${thumbUrl ? `<img class="thumb" src="${esc(thumbUrl)}" alt="">` : `<div class="thumb">🎬</div>`}
           <div class="vmeta">
             <div style="font-weight:700;font-size:1rem;margin-bottom:4px;">${esc(v.title)}</div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
               <span style="color:var(--muted);font-size:0.82rem;">@${esc(v.author_handle)} • ${esc(v.category)}</span>
-              <button class="btn ${v.is_subscribed ? 'subscribed' : ''}" style="padding:3px 10px;font-size:0.74rem;" onclick="event.stopPropagation(); toggleSubByIdx(${idx})">
+              <button class="btn ${v.is_subscribed ? 'subscribed' : ''}" style="padding:3px 10px;font-size:0.74rem;" data-sub-idx="${idx}">
                 ${v.is_subscribed ? '✓ Subscribed' : '🔔 Subscribe'}
               </button>
             </div>
@@ -264,8 +275,19 @@
             </div>
           </div>
         </div>
-      `).join('');
+      `;
+      }).join('');
     }
+    document.getElementById('video-grid').addEventListener('click', e => {
+      const subBtn = e.target.closest('button[data-sub-idx]');
+      if (subBtn) {
+        e.stopPropagation();
+        toggleSubByIdx(Number(subBtn.getAttribute('data-sub-idx')));
+        return;
+      }
+      const card = e.target.closest('.vcard[data-vid]');
+      if (card) watchVideo(card.getAttribute('data-vid'));
+    });
 
     async function toggleSubscribe(channelPubkey, channelHandle) {
       await fetch('/api/tube/subscribe', {
@@ -302,13 +324,21 @@
     }
 
     async function refreshWatch() {
+      if (!currentVideoId) return;
       const res = await fetch(`/api/tube/video/${encodeURIComponent(currentVideoId)}`);
+      if (!res.ok) {
+        showToast('Video unavailable or removed.');
+        document.getElementById('btn-back-grid').click();
+        return;
+      }
       const data = await res.json();
       const v = data.video;
+      if (!v) return;
       currentVideoObj = v;
       const player = document.getElementById('video-player');
-      if (player.getAttribute('src') !== v.video_url) {
-        player.setAttribute('src', v.video_url);
+      const safeVidUrl = safeBlob(v.video_url);
+      if (safeVidUrl && player.getAttribute('src') !== safeVidUrl) {
+        player.setAttribute('src', safeVidUrl);
       }
       document.getElementById('watch-title').textContent = v.title;
       document.getElementById('watch-channel').textContent = '@' + v.author_handle;
@@ -364,7 +394,8 @@
         body: JSON.stringify({
           pubkey: currentVideoObj.author_pubkey,
           handle: currentVideoObj.author_handle,
-          muted: !currentVideoObj.is_muted
+          muted: !currentVideoObj.is_muted,
+          purge_local: false
         })
       });
       await refreshWatch();
@@ -405,20 +436,33 @@
       const thumb = document.getElementById('up-thumb').files[0];
       if (thumb) fd.append('thumbnail', thumb);
       st.textContent = 'Hashing BLAKE3 blocks & publishing to swarm...';
-      const res = await fetch('/api/tube/upload', { method: 'POST', body: fd });
-      const data = await res.json();
-      if (data.success) {
-        document.getElementById('modal-upload').classList.add('hidden');
-        watchVideo(data.id);
-      } else {
-        st.textContent = data.error || 'Upload failed';
+      try {
+        const res = await fetch('/api/tube/upload', { method: 'POST', body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+          document.getElementById('up-title').value = '';
+          document.getElementById('up-desc').value = '';
+          document.getElementById('up-tags').value = '';
+          document.getElementById('up-nsfw').checked = false;
+          document.getElementById('up-video').value = '';
+          document.getElementById('up-thumb').value = '';
+          st.textContent = '';
+          document.getElementById('modal-upload').classList.add('hidden');
+          watchVideo(data.id);
+        } else {
+          st.textContent = data.error || `Upload failed (${res.status})`;
+        }
+      } catch (e) {
+        st.textContent = 'Upload failed: ' + (e.message || e);
       }
     };
     document.getElementById('btn-like-video').onclick = async () => {
+      if (!currentVideoId) return;
       await fetch(`/api/tube/video/${encodeURIComponent(currentVideoId)}/like`, { method: 'POST' });
       refreshWatch();
     };
     document.getElementById('btn-post-comment').onclick = async () => {
+      if (!currentVideoId) return;
       const inp = document.getElementById('comment-input');
       if (!inp.value.trim()) return;
       await fetch(`/api/tube/video/${encodeURIComponent(currentVideoId)}/comment`, {

@@ -7,7 +7,7 @@
 
 use crate::apps::curation;
 use crate::gateway::{detect_mime, html_escape};
-use crate::net::{broadcast_event, fetch_site_block_on_demand};
+use crate::net::broadcast_event;
 use crate::node_state::NodeState;
 use axum::{
     extract::{Multipart, Path, Query, State},
@@ -16,8 +16,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use pirate_block::{infer_mime_type, parse_hex_32, to_hex, AppRecord, Block};
-use pirate_storage::BlockStore;
+use pirate_block::{infer_mime_type, parse_hex_32, to_hex, AppRecord};
 use pirate_transport::TransportEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -138,7 +137,7 @@ pub async fn api_stash_files_handler(
         let mut seed_set = seeders_by_cid.get(&fp.file_cid).cloned().unwrap_or_default();
         seed_set.insert(rec.author_pubkey);
         let is_cached_locally = parse_hex_32(&fp.file_cid)
-            .map(|cid| guard.vault.get_block(&cid).is_ok())
+            .map(|cid| guard.vault.has_block(&cid))
             .unwrap_or(false);
         let safe_fname = sanitize_filename(&fp.filename);
 
@@ -239,8 +238,14 @@ pub async fn api_stash_upload_handler(
 
     let (file_rec, cid_hex) = {
         let mut guard = state.lock().unwrap();
-        let block = match Block::new(bytes) {
-            Ok(b) => b,
+        let size_bytes = bytes.len();
+        let (block, _chunks) = match crate::net::store_chunked_asset_for_node(
+            &mut guard,
+            bytes,
+            &mime_type,
+            true,
+        ) {
+            Ok(res) => res,
             Err(e) => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -250,8 +255,6 @@ pub async fn api_stash_upload_handler(
             }
         };
         let cid = to_hex(&block.cid);
-        let size_bytes = block.data.len();
-        let _ = guard.vault.store_block(&block, true);
 
         let payload = StashFilePayload {
             title,
@@ -330,8 +333,8 @@ pub async fn api_stash_seed_handler(
             .into_response();
     };
 
-    // Pull from peers if not already cached locally, then pin to resist LRU eviction
-    let Some(block) = fetch_site_block_on_demand(&state, cid_bytes).await else {
+    // Pull from peers in parallel across chunks if not already cached locally, then pin every block
+    let Some(pinned_blocks) = crate::net::pin_asset_and_chunks(&state, cid_bytes).await else {
         return (
             StatusCode::GATEWAY_TIMEOUT,
             Json(serde_json::json!({ "error": "File block currently unreachable on swarm" })),
@@ -341,15 +344,13 @@ pub async fn api_stash_seed_handler(
 
     let seeder_rec = {
         let mut guard = state.lock().unwrap();
-        let _ = guard.vault.store_block(&block, true);
-        let _ = guard.vault.set_block_pin_status(&cid_bytes, true);
         let handle = guard.handle.clone();
         let rec = AppRecord::new(
             APP_ID,
             "seeder",
             &file_cid_hex,
             handle,
-            "{}".to_string(),
+            serde_json::json!({ "blocks": pinned_blocks }).to_string(),
             &guard.identity.signing_key,
         );
         let _ = guard.vault.store_app_record(&rec);
@@ -363,6 +364,7 @@ pub async fn api_stash_seed_handler(
         "success": true,
         "pinned": true,
         "file_cid": file_cid_hex,
+        "blocks_pinned": pinned_blocks,
     }))
     .into_response()
 }
@@ -375,17 +377,17 @@ pub async fn api_stash_download_handler(
         return (StatusCode::BAD_REQUEST, "Invalid BLAKE3 CID").into_response();
     };
     let safe_name = sanitize_filename(&filename);
-    match fetch_site_block_on_demand(&state, cid).await {
-        Some(block) => {
-            let mime = infer_mime_type(&safe_name);
+    match crate::net::fetch_asset_bytes_on_demand(&state, cid).await {
+        Some((data, mime_opt)) => {
+            let mime = mime_opt.unwrap_or_else(|| infer_mime_type(&safe_name).to_string());
             let disp = format!("attachment; filename=\"{}\"", safe_name);
             (
                 [
-                    (header::CONTENT_TYPE, mime.to_string()),
+                    (header::CONTENT_TYPE, mime),
                     (header::CONTENT_DISPOSITION, disp),
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                 ],
-                block.data,
+                data,
             )
                 .into_response()
         }
@@ -396,8 +398,9 @@ pub async fn api_stash_download_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pirate_block::Block;
     use pirate_identity::SecureIdentity;
-    use pirate_storage::{SqliteVault, VaultConfig};
+    use pirate_storage::{BlockStore, SqliteVault, VaultConfig};
 
     #[tokio::test]
     async fn test_stash_file_listing_seed_and_download() {

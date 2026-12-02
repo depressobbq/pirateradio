@@ -5,7 +5,7 @@
 //! and stars as `AppRecord`s gossiped over the P2P mesh.
 
 use crate::gateway::html_escape;
-use crate::net::{broadcast_event, fetch_site_block_on_demand};
+use crate::net::broadcast_event;
 use crate::node_state::NodeState;
 use axum::{
     extract::{Path, Query, State},
@@ -182,11 +182,11 @@ pub async fn api_forge_repos_handler(
     let mut seen_keys = HashSet::new();
     let mut repos = Vec::new();
     for rec in repo_recs {
-        if !seen_keys.insert(rec.record_key.clone()) {
-            continue;
-        }
         let owner_pk_hex = to_hex(&rec.author_pubkey);
         if crate::apps::curation::is_user_blocked(&prefs, &owner_pk_hex, &rec.author_handle) {
+            continue;
+        }
+        if !seen_keys.insert(rec.record_key.clone()) {
             continue;
         }
         let Ok(payload) = serde_json::from_str::<RepoPayload>(&rec.payload_json) else {
@@ -339,7 +339,7 @@ pub async fn api_forge_repo_detail_handler(
             .into_response();
     };
 
-    // Reconstruct latest file tree by applying commits oldest -> newest
+    // Reconstruct latest file tree by applying ONLY commits signed by the repo owner (anti-hijack)
     let mut commits_raw = guard
         .vault
         .get_app_records_by_key(APP_ID, "commit", &repo_key, 200)
@@ -349,6 +349,9 @@ pub async fn api_forge_repo_detail_handler(
     let mut file_tree: BTreeMap<String, CommitFileEntry> = BTreeMap::new();
     let mut commits_json = Vec::new();
     for c in &commits_raw {
+        if c.author_pubkey != repo_rec.author_pubkey {
+            continue;
+        }
         if let Ok(cp) = serde_json::from_str::<CommitPayload>(&c.payload_json) {
             for f in &cp.files {
                 file_tree.insert(f.path.clone(), f.clone());
@@ -475,8 +478,15 @@ pub async fn api_forge_commit_handler(
                 )
                     .into_response();
             }
-            let block = match Block::new(f.content.as_bytes().to_vec()) {
-                Ok(b) => b,
+            let raw_bytes = f.content.as_bytes().to_vec();
+            let size = raw_bytes.len();
+            let (block, _chunks) = match crate::net::store_chunked_asset_for_node(
+                &mut guard,
+                raw_bytes,
+                "text/plain; charset=utf-8",
+                true,
+            ) {
+                Ok(res) => res,
                 Err(e) => {
                     return (
                         StatusCode::BAD_REQUEST,
@@ -486,8 +496,6 @@ pub async fn api_forge_commit_handler(
                 }
             };
             let cid = to_hex(&block.cid);
-            let size = block.data.len();
-            let _ = guard.vault.store_block(&block, true);
             entries.push(CommitFileEntry {
                 path: clean_path,
                 cid,
@@ -647,13 +655,13 @@ pub async fn api_forge_file_handler(
     let Some(cid) = parse_hex_32(cid_hex.trim()) else {
         return (StatusCode::BAD_REQUEST, "Invalid BLAKE3 CID").into_response();
     };
-    match fetch_site_block_on_demand(&state, cid).await {
-        Some(block) => (
+    match crate::net::fetch_asset_bytes_on_demand(&state, cid).await {
+        Some((data, _mime)) => (
             [
                 (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
-            block.data,
+            data,
         )
             .into_response(),
         None => (StatusCode::NOT_FOUND, "File block not found in swarm").into_response(),

@@ -1,11 +1,11 @@
 use pirate_block::{to_hex, UserProfile};
 use pirate_identity::{LinkedDeviceBinding, SecureIdentity};
 use pirate_pns::PnsRegistry;
-use pirate_storage::{BlockStore, SqliteVault};
+use pirate_storage::SqliteVault;
 use pirate_sync::{DhtBridge, VectorClock};
 use pirate_transport::{TcpTransportAdapter, TransportHub};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,6 +17,18 @@ pub struct WebRtcSignalMessage {
     pub signal_type: String,
     pub payload: String,
     pub timestamp: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceParticipantState {
+    pub handle: String,
+    pub avatar: String,
+    pub video: bool,
+    pub audio: bool,
+    pub screen: bool,
+    pub speaking: bool,
+    pub session_id: String,
+    pub last_seen_ms: u64,
 }
 
 /// Diagnostic telemetry snapshot for status reporting and web endpoints
@@ -61,8 +73,11 @@ pub struct NodeState {
     pub clock: VectorClock,
     pub transport: Option<Arc<TcpTransportAdapter>>,
     pub transport_hub: Arc<TransportHub>,
+    pub acoustic_adapter: Option<Arc<pirate_transport::AcousticTransportAdapter>>,
     pub dht: DhtBridge,
     pub signals: VecDeque<WebRtcSignalMessage>,
+    signal_dedup: VecDeque<(u64, u64)>,
+    pub voice_rooms: HashMap<String, HashMap<String, VoiceParticipantState>>,
     pub bridge: Arc<crate::bridge::BridgeManager>,
 }
 
@@ -132,8 +147,11 @@ impl NodeState {
             clock,
             transport: None,
             transport_hub: Arc::new(TransportHub::new()),
+            acoustic_adapter: None,
             dht: DhtBridge::new(node_id),
             signals: VecDeque::new(),
+            signal_dedup: VecDeque::new(),
+            voice_rooms: HashMap::new(),
             bridge: Arc::new(crate::bridge::BridgeManager::new()),
         }
     }
@@ -313,25 +331,159 @@ impl NodeState {
         self.transport.is_some()
     }
 
-    /// Push an incoming WebRTC signal message into ephemeral buffer
-    /// Pushes a WebRTC signaling message into the bounded in-memory ring buffer.
-    /// Returns `true` if the signal was newly added, or `false` if an identical signal was already buffered.
-    pub fn push_signal(&mut self, signal: WebRtcSignalMessage) -> bool {
-        let already_exists = self.signals.iter().any(|s| {
-            s.call_id == signal.call_id
-                && s.from_handle == signal.from_handle
-                && s.to_handle == signal.to_handle
-                && s.signal_type == signal.signal_type
-                && s.payload == signal.payload
-        });
+    /// Pushes a WebRTC signaling message into the bounded in-memory ring buffer and updates the
+    /// live cross-room voice presence table (`voice_rooms`).
+    ///
+    /// Deduplicates only exact gossip-loop repeats within a short 1.5-second window so repeated
+    /// presence heartbeats, reconnects, channel switches, and `bye` signals are never dropped.
+    pub fn push_signal(&mut self, mut signal: WebRtcSignalMessage) -> bool {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
+        // Normalize sender timestamp (sec -> ms) for loop dedup, then stamp signal with local
+        // monotonic receive time so clock skew between peers can NEVER hide signals from browser
+        // `since` polling or falsely expire presence heartbeats.
+        let orig_ts = if signal.timestamp < 10_000_000_000 {
+            signal.timestamp.saturating_mul(1000)
+        } else {
+            signal.timestamp
+        };
+
+        let already_exists = self
+            .signals
+            .iter()
+            .rev()
+            .zip(self.signal_dedup.iter().rev())
+            .take(128)
+            .any(|(s, (prev_orig_ts, prev_recv_ms))| {
+                s.call_id == signal.call_id
+                    && s.from_handle.eq_ignore_ascii_case(&signal.from_handle)
+                    && s.to_handle.eq_ignore_ascii_case(&signal.to_handle)
+                    && s.signal_type == signal.signal_type
+                    && s.payload == signal.payload
+                    && orig_ts.abs_diff(*prev_orig_ts) < 1500
+                    && now_ms.saturating_sub(*prev_recv_ms) < 1500
+            });
         if already_exists {
             return false;
         }
+
+        // Stamp with local receive time and guarantee strictly monotonic timestamps for identical-ms
+        // bursts so `poll_signals` with `timestamp > since` never misses rapid ICE candidates.
+        signal.timestamp = now_ms;
+        if let Some(last) = self.signals.back() {
+            if signal.timestamp <= last.timestamp {
+                signal.timestamp = last.timestamp + 1;
+            }
+        }
+
+        // Prune stale voice_rooms on EVERY push_signal so headless relays never leak memory!
+        for members in self.voice_rooms.values_mut() {
+            members.retain(|_, p| now_ms.saturating_sub(p.last_seen_ms) < 12_000);
+        }
+        self.voice_rooms.retain(|_, m| !m.is_empty());
+        if self.voice_rooms.len() > 256 {
+            // Hard cap against room-spam floods
+            let keys: Vec<String> = self.voice_rooms.keys().take(32).cloned().collect();
+            for k in keys {
+                self.voice_rooms.remove(&k);
+            }
+        }
+
+        // Keep live voice room roster synchronized for sidebar display across all spaces/channels
+        let handle_key = signal
+            .from_handle
+            .trim()
+            .trim_start_matches('@')
+            .to_lowercase();
+        if !handle_key.is_empty() && !signal.call_id.is_empty() {
+            if signal.signal_type == "presence" {
+                // Remove user from any other voice room immediately upon channel switch
+                for (rid, members) in self.voice_rooms.iter_mut() {
+                    if rid != &signal.call_id {
+                        members.remove(&handle_key);
+                    }
+                }
+                self.voice_rooms.retain(|_, m| !m.is_empty());
+
+                let parsed = serde_json::from_str::<serde_json::Value>(&signal.payload).ok();
+                let entry = VoiceParticipantState {
+                    handle: signal.from_handle.trim().trim_start_matches('@').to_string(),
+                    avatar: parsed
+                        .as_ref()
+                        .and_then(|v| v.get("avatar"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    video: parsed
+                        .as_ref()
+                        .and_then(|v| v.get("video"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    audio: parsed
+                        .as_ref()
+                        .and_then(|v| v.get("audio"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true),
+                    screen: parsed
+                        .as_ref()
+                        .and_then(|v| v.get("screen"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    speaking: parsed
+                        .as_ref()
+                        .and_then(|v| v.get("speaking"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    session_id: parsed
+                        .as_ref()
+                        .and_then(|v| v.get("session_id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    last_seen_ms: now_ms,
+                };
+                self.voice_rooms
+                    .entry(signal.call_id.clone())
+                    .or_default()
+                    .insert(handle_key, entry);
+            } else if signal.signal_type == "bye" {
+                if let Some(members) = self.voice_rooms.get_mut(&signal.call_id) {
+                    members.remove(&handle_key);
+                }
+                self.voice_rooms.retain(|_, m| !m.is_empty());
+            }
+        }
+
         if self.signals.len() >= 500 {
             self.signals.pop_front();
+            self.signal_dedup.pop_front();
         }
         self.signals.push_back(signal);
+        self.signal_dedup.push_back((orig_ts, now_ms));
         true
+    }
+
+    /// Returns currently active voice participants per room, pruning stale entries (>10s old).
+    pub fn active_voice_rooms(&mut self) -> HashMap<String, Vec<VoiceParticipantState>> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        for members in self.voice_rooms.values_mut() {
+            members.retain(|_, p| now_ms.saturating_sub(p.last_seen_ms) < 10_000);
+        }
+        self.voice_rooms.retain(|_, m| !m.is_empty());
+
+        let mut out = HashMap::new();
+        for (room_id, members) in &self.voice_rooms {
+            let mut list: Vec<VoiceParticipantState> = members.values().cloned().collect();
+            list.sort_by_key(|p| p.handle.to_lowercase());
+            out.insert(room_id.clone(), list);
+        }
+        out
     }
 
     /// Query signals matching call room or handle
@@ -344,25 +496,28 @@ impl NodeState {
         let call_match = |s: &WebRtcSignalMessage| call_id.is_empty() || s.call_id == call_id;
         let handle_match = |s: &WebRtcSignalMessage| {
             handle.is_empty()
-                || s.to_handle == handle
+                || s.to_handle.eq_ignore_ascii_case(handle)
                 || s.to_handle == "*"
                 || s.to_handle.is_empty()
         };
+        let ts_match = |s: &WebRtcSignalMessage| {
+            if since_timestamp == 0 {
+                true
+            } else {
+                s.timestamp > since_timestamp
+            }
+        };
         self.signals
             .iter()
-            .filter(|s| call_match(s) && handle_match(s) && s.timestamp >= since_timestamp)
+            .filter(|s| call_match(s) && handle_match(s) && ts_match(s))
             .cloned()
             .collect()
     }
 
-    /// Generates a diagnostic telemetry snapshot of the node's current health.
+    /// Generates a diagnostic telemetry snapshot of the node's current health in O(1) without loading blobs.
     pub fn stats(&self) -> NodeStats {
-        let block_count = self.vault.get_all_blocks().map(|b| b.len()).unwrap_or(0);
-        let pns_claim_count = self
-            .vault
-            .get_all_pns_claims()
-            .map(|c| c.len())
-            .unwrap_or(0);
+        let block_count = self.vault.count_blocks().unwrap_or(0);
+        let pns_claim_count = self.vault.count_pns_claims().unwrap_or(0);
         let vault_size_bytes = self.vault.current_size().unwrap_or(0);
 
         let clock_repr = format!("{:?}", self.clock.clock);

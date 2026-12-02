@@ -1,0 +1,659 @@
+/* ============================================================================
+   PIRATE RADIO v0.2.0 — Central Theme Engine & Unified Navigation Shell
+   100% offline, zero external CDN dependencies, shared across all 12+ web apps
+   ============================================================================ */
+
+:root,
+html[data-pr-theme="citadel"] {
+  --pr-bg: #0b0e17;
+  --pr-bg-elevated: #101524;
+  --pr-surface: #151b2c;
+  --pr-surface-2: #1c2438;
+  --pr-input-bg: #0e1320;
+  --pr-border: rgba(148, 163, 184, 0.16);
+  --pr-border-strong: rgba(148, 163, 184, 0.28);
+  --pr-text: #e2e8f0;
+  --pr-text-strong: #f8fafc;
+  --pr-muted: #94a3b8;
+  --pr-accent: #6366f1;
+  --pr-accent-2: #f59e0b;
+  --pr-accent-glow: rgba(99, 102, 241, 0.35);
+  --pr-danger: #f43f5e;
+  --pr-success: #22c55e;
+  --pr-warn: #f59e0b;
+  --pr-radius: 10px;
+  --pr-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+  --pr-shell-h: 50px;
+  --pr-glass-alpha: 0.86;
+  --pr-bg-blur: 0px;
+  --pr-bg-dim: 0.55;
+  --pr-shell-bg: rgba(11, 14, 23, 0.88);
+  --pr-is-light: 0;
+}
+
+html[data-pr-theme="cyber"] {
+  --pr-bg: #080518;
+  --pr-bg-elevated: #100a28;
+  --pr-surface: #150f33;
+  --pr-surface-2: #1f1747;
+  --pr-input-bg: #0b0720;
+  --pr-border: rgba(6, 182, 212, 0.22);
+  --pr-border-strong: rgba(236, 72, 153, 0.38);
+  --pr-text: #e0f2fe;
+  --pr-text-strong: #ffffff;
+  --pr-muted: #a5b4fc;
+  --pr-accent: #06b6d4;
+  --pr-accent-2: #ec4899;
+  --pr-accent-glow: rgba(6, 182, 212, 0.42);
+  --pr-shell-bg: rgba(8, 5, 24, 0.90);
+}
+
+html[data-pr-theme="phosphor"] {
+  --pr-bg: #050a07;
+  --pr-bg-elevated: #08120c;
+  --pr-surface: #0c1a11;
+  --pr-surface-2: #12261a;
+  --pr-input-bg: #060e09;
+  --pr-border: rgba(34, 197, 94, 0.22);
+  --pr-border-strong: rgba(34, 197, 94, 0.42);
+  --pr-text: #d1fae5;
+  --pr-text-strong: #ecfdf5;
+  --pr-muted: #6ee7b7;
+  --pr-accent: #22c55e;
+  --pr-accent-2: #eab308;
+  --pr-accent-glow: rgba(34, 197, 94, 0.38);
+  --pr-shell-bg: rgba(5, 10, 7, 0.92);
+}
+
+html[data-pr-theme="corsair"] {
+  --pr-bg: #12090c;
+  --pr-bg-elevated: #1b0e12;
+  --pr-surface: #231318;
+  --pr-surface-2: #2e1a21;
+  --pr-input-bg: #140a0e;
+  --pr-border: rgba(244, 63, 94, 0.20);
+  --pr-border-strong: rgba(251, 191, 36, 0.34);
+  --pr-text: #ffe4e6;
+  --pr-text-strong: #fff1f2;
+  --pr-muted: #fda4af;
+  --pr-accent: #f43f5e;
+  --pr-accent-2: #fbbf24;
+  --pr-accent-glow: rgba(244, 63, 94, 0.38);
+  --pr-shell-bg: rgba(18, 9, 12, 0.90);
+}
+
+html[data-pr-theme="nordic"] {
+  --pr-bg: #0f172a;
+  --pr-bg-elevated: #152036;
+  --pr-surface: #1e293b;
+  --pr-surface-2: #28354b;
+  --pr-input-bg: #0f172a;
+  --pr-border: rgba(148, 163, 184, 0.20);
+  --pr-border-strong: rgba(56, 189, 248, 0.38);
+  --pr-text: #e2e8f0;
+  --pr-text-strong: #f8fafc;
+  --pr-muted: #94a3b8;
+  --pr-accent: #38bdf8;
+  --pr-accent-2: #34d399;
+  --pr-accent-glow: rgba(56, 189, 248, 0.35);
+  --pr-shell-bg: rgba(15, 23, 42, 0.90);
+}
+
+html[data-pr-theme="parchment"] {
+  --pr-bg: #f3efe6;
+  --pr-bg-elevated: #ebe5d8;
+  --pr-surface: #ffffff;
+  --pr-surface-2: #f6f3ec;
+  --pr-input-bg: #ffffff;
+  --pr-border: rgba(24, 24, 27, 0.14);
+  --pr-border-strong: rgba(79, 70, 229, 0.35);
+  --pr-text: #27272a;
+  --pr-text-strong: #09090b;
+  --pr-muted: #52525b;
+  --pr-accent: #4f46e5;
+  --pr-accent-2: #d97706;
+  --pr-accent-glow: rgba(79, 70, 229, 0.24);
+  --pr-shell-bg: rgba(255, 255, 255, 0.92);
+  --pr-is-light: 1;
+}
+
+/* Font mode overrides */
+html[data-pr-font="mono"] {
+  --pr-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+html[data-pr-font="serif"] {
+  --pr-font: Georgia, Cambria, "Times New Roman", Times, serif;
+}
+
+/* ============================================================================
+   BRIDGE: Synchronize --pr-* into every legacy app's CSS variables automatically
+   ============================================================================ */
+html[data-pr-theme] {
+  --bg: var(--pr-bg) !important;
+  --panel: var(--pr-surface) !important;
+  --panel2: var(--pr-surface-2) !important;
+  --border: var(--pr-border) !important;
+  --text: var(--pr-text) !important;
+  --muted: var(--pr-muted) !important;
+  --accent: var(--pr-accent) !important;
+  --link: var(--pr-accent) !important;
+
+  /* Swarm Spaces variables */
+  --bg-servers: var(--pr-bg) !important;
+  --bg-channels: var(--pr-bg-elevated) !important;
+  --bg-chat: var(--pr-surface) !important;
+  --bg-input: var(--pr-surface-2) !important;
+  --bg-user: var(--pr-bg) !important;
+  --bg-hover: var(--pr-surface-2) !important;
+  --bg-active: var(--pr-border-strong) !important;
+  --text-header: var(--pr-text-strong) !important;
+  --text-normal: var(--pr-text) !important;
+  --text-muted: var(--pr-muted) !important;
+  --brand: var(--pr-accent) !important;
+  --brand-hover: var(--pr-accent) !important;
+  --border-subtle: var(--pr-border) !important;
+}
+
+body {
+  background-color: var(--pr-bg) !important;
+  color: var(--pr-text) !important;
+  font-family: var(--pr-font);
+}
+
+/* Hide legacy per-page <header> once unified shell mounts (except inside Spaces main chat header) */
+body[data-pr-shell="mounted"]:not([data-pr-app="spaces"]) > header:not(.pr-shell-bar) {
+  display: none !important;
+}
+
+/* Light theme readability normalization for legacy inputs & cards */
+html[data-pr-theme="parchment"] input,
+html[data-pr-theme="parchment"] textarea,
+html[data-pr-theme="parchment"] select {
+  background: var(--pr-input-bg) !important;
+  color: var(--pr-text-strong) !important;
+  border-color: var(--pr-border) !important;
+}
+html[data-pr-theme="parchment"] .card,
+html[data-pr-theme="parchment"] .sidebar,
+html[data-pr-theme="parchment"] .modal,
+html[data-pr-theme="parchment"] .post-row,
+html[data-pr-theme="parchment"] .scard,
+html[data-pr-theme="parchment"] .vcard,
+html[data-pr-theme="parchment"] .tcard,
+html[data-pr-theme="parchment"] .fcard,
+html[data-pr-theme="parchment"] .rcard,
+html[data-pr-theme="parchment"] .panel {
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
+}
+html[data-pr-theme="parchment"] .btn.secondary,
+html[data-pr-theme="parchment"] .btn.sec,
+html[data-pr-theme="parchment"] .tab-btn:not(.active) {
+  background: #e4dfd4 !important;
+  color: #18181b !important;
+}
+
+/* ============================================================================
+   CUSTOM BACKGROUND CANVAS (Wallpapers, Animated Gradients, Blur, Dim, Spice)
+   ============================================================================ */
+#pr-bg-canvas {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(var(--pr-bg-blur));
+  transform: scale(1.03);
+  transition: opacity 0.25s ease, filter 0.25s ease;
+}
+
+#pr-bg-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: rgba(6, 8, 15, var(--pr-bg-dim));
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+html[data-pr-has-bg="1"] #pr-bg-overlay {
+  opacity: 1;
+}
+html[data-pr-theme="parchment"][data-pr-has-bg="1"] #pr-bg-overlay {
+  background: rgba(248, 245, 238, var(--pr-bg-dim));
+}
+
+/* Animated mesh gradient presets */
+@keyframes prGradientDrift {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+html[data-pr-bg-preset="aurora"] #pr-bg-canvas {
+  background-image:
+    radial-gradient(at 15% 20%, rgba(99, 102, 241, 0.55) 0px, transparent 52%),
+    radial-gradient(at 85% 25%, rgba(6, 182, 212, 0.45) 0px, transparent 50%),
+    radial-gradient(at 50% 85%, rgba(236, 72, 153, 0.35) 0px, transparent 55%),
+    linear-gradient(135deg, #070b18, #0f172a, #171033);
+  background-size: 160% 160%;
+  animation: prGradientDrift 22s ease infinite;
+}
+html[data-pr-bg-preset="sunset"] #pr-bg-canvas {
+  background-image:
+    radial-gradient(at 20% 25%, rgba(244, 63, 94, 0.50) 0px, transparent 50%),
+    radial-gradient(at 80% 30%, rgba(245, 158, 11, 0.45) 0px, transparent 52%),
+    radial-gradient(at 50% 90%, rgba(139, 92, 246, 0.40) 0px, transparent 55%),
+    linear-gradient(135deg, #160912, #261218, #1a1029);
+  background-size: 160% 160%;
+  animation: prGradientDrift 24s ease infinite;
+}
+html[data-pr-bg-preset="deep-sea"] #pr-bg-canvas {
+  background-image:
+    radial-gradient(at 15% 80%, rgba(16, 185, 129, 0.42) 0px, transparent 50%),
+    radial-gradient(at 85% 20%, rgba(56, 189, 248, 0.45) 0px, transparent 52%),
+    linear-gradient(135deg, #040d14, #091d2c, #071920);
+  background-size: 160% 160%;
+  animation: prGradientDrift 26s ease infinite;
+}
+html[data-pr-bg-preset="void-pulse"] #pr-bg-canvas {
+  background-image:
+    radial-gradient(at 50% 10%, rgba(168, 85, 247, 0.42) 0px, transparent 52%),
+    radial-gradient(at 20% 90%, rgba(34, 197, 94, 0.28) 0px, transparent 48%),
+    linear-gradient(135deg, #050509, #100b1d, #06090e);
+  background-size: 160% 160%;
+  animation: prGradientDrift 28s ease infinite;
+}
+
+/* When custom background is active, make body transparent & cards frosted glass */
+html[data-pr-has-bg="1"] body {
+  background-color: transparent !important;
+}
+html[data-pr-has-bg="1"] .card,
+html[data-pr-has-bg="1"] .sidebar,
+html[data-pr-has-bg="1"] .post-row,
+html[data-pr-has-bg="1"] .scard,
+html[data-pr-has-bg="1"] .vcard,
+html[data-pr-has-bg="1"] .tcard,
+html[data-pr-has-bg="1"] .fcard,
+html[data-pr-has-bg="1"] .rcard,
+html[data-pr-has-bg="1"] .panel,
+html[data-pr-has-bg="1"] .chat-panel,
+html[data-pr-has-bg="1"] .inbox-card,
+html[data-pr-has-bg="1"] .inbox-sidebar,
+html[data-pr-has-bg="1"] .inbox-list,
+html[data-pr-has-bg="1"] .inbox-detail {
+  background: color-mix(in srgb, var(--pr-surface) calc(var(--pr-glass-alpha) * 100%), transparent) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+html[data-pr-has-bg="1"] .server-rail,
+html[data-pr-has-bg="1"] .channel-sidebar,
+html[data-pr-has-bg="1"] .chat-main,
+html[data-pr-has-bg="1"] .member-sidebar {
+  background: color-mix(in srgb, var(--pr-surface) calc(var(--pr-glass-alpha) * 100%), transparent) !important;
+  backdrop-filter: blur(14px);
+}
+
+/* Optional Ambient Glow & CRT Scanlines Spice */
+html[data-pr-glow="1"] .pr-shell-bar {
+  box-shadow: 0 2px 24px var(--pr-accent-glow);
+}
+html[data-pr-scanlines="1"]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9500;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.025) 0px,
+    rgba(255, 255, 255, 0.025) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+/* ============================================================================
+   UNIFIED PERSISTENT TOP NAVIGATION SHELL (.pr-shell-bar)
+   Strictly scoped so page-level resets (paste.html, wiki.html, curation.html)
+   NEVER break layout, spacing, font, or button styling.
+   ============================================================================ */
+.pr-shell-bar {
+  position: sticky;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--pr-shell-h);
+  z-index: 45;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+  padding: 0 14px !important;
+  margin: 0 !important;
+  background: var(--pr-shell-bg) !important;
+  border-bottom: 1px solid var(--pr-border) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif !important;
+  font-size: 13px !important;
+  line-height: 1.2 !important;
+  color: var(--pr-text) !important;
+  box-sizing: border-box !important;
+}
+
+body[data-pr-app="spaces"] {
+  --pr-shell-h: 44px;
+}
+body[data-pr-app="spaces"] .app-layout {
+  height: calc(100vh - 44px) !important;
+}
+
+.pr-shell-brand {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 9px !important;
+  text-decoration: none !important;
+  color: var(--pr-text-strong) !important;
+  flex-shrink: 0 !important;
+  padding: 4px 6px !important;
+  border-radius: 8px !important;
+  transition: background 0.15s ease;
+}
+.pr-shell-brand:hover {
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+.pr-shell-logo {
+  width: 28px !important;
+  height: 28px !important;
+  flex-shrink: 0 !important;
+  display: block !important;
+  filter: drop-shadow(0 0 8px var(--pr-accent-glow));
+}
+.pr-shell-wordmark {
+  display: flex !important;
+  flex-direction: column !important;
+  line-height: 1.05 !important;
+}
+.pr-shell-title {
+  font-weight: 800 !important;
+  font-size: 13.5px !important;
+  letter-spacing: 0.4px !important;
+  background: linear-gradient(90deg, var(--pr-text-strong), var(--pr-accent), var(--pr-accent-2));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.pr-shell-ver {
+  font-size: 9.5px !important;
+  font-weight: 700 !important;
+  color: var(--pr-muted) !important;
+  letter-spacing: 0.6px !important;
+  text-transform: uppercase !important;
+}
+
+.pr-shell-nav {
+  display: flex !important;
+  align-items: center !important;
+  gap: 3px !important;
+  overflow-x: auto !important;
+  scrollbar-width: none;
+  flex: 1 1 auto !important;
+  min-width: 0 !important;
+  padding: 2px 4px !important;
+  margin: 0 !important;
+}
+.pr-shell-nav::-webkit-scrollbar { display: none; }
+
+.pr-nav-link {
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 5px !important;
+  padding: 6px 9px !important;
+  margin: 0 !important;
+  border-radius: 7px !important;
+  text-decoration: none !important;
+  color: var(--pr-muted) !important;
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+  border: 1px solid transparent !important;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.pr-nav-link:hover {
+  color: var(--pr-text-strong) !important;
+  background: rgba(148, 163, 184, 0.12) !important;
+}
+.pr-nav-link.active {
+  color: var(--pr-text-strong) !important;
+  background: color-mix(in srgb, var(--pr-accent) 18%, transparent) !important;
+  border-color: color-mix(in srgb, var(--pr-accent) 45%, transparent) !important;
+}
+.pr-nav-link.active::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -2px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--pr-accent), var(--pr-accent-2));
+}
+.pr-nav-ico {
+  font-size: 13.5px !important;
+  line-height: 1 !important;
+}
+.pr-unread-pill {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  min-width: 17px !important;
+  height: 17px !important;
+  padding: 0 5px !important;
+  border-radius: 999px !important;
+  background: var(--pr-danger) !important;
+  color: #ffffff !important;
+  font-size: 10.5px !important;
+  font-weight: 800 !important;
+  line-height: 1 !important;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.55);
+}
+.pr-unread-pill.hidden {
+  display: none !important;
+}
+
+.pr-shell-right {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  flex-shrink: 0 !important;
+}
+
+.pr-shell-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 5px !important;
+  width: auto !important;
+  height: 32px !important;
+  padding: 0 10px !important;
+  margin: 0 !important;
+  border-radius: 8px !important;
+  border: 1px solid var(--pr-border) !important;
+  background: var(--pr-surface-2) !important;
+  color: var(--pr-text-strong) !important;
+  font-family: inherit !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  text-decoration: none !important;
+  white-space: nowrap !important;
+  transition: border-color 0.15s ease, transform 0.12s ease, background 0.15s ease;
+}
+.pr-shell-btn:hover {
+  border-color: var(--pr-accent) !important;
+  background: color-mix(in srgb, var(--pr-accent) 18%, var(--pr-surface-2)) !important;
+}
+.pr-shell-id {
+  max-width: 195px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 980px) {
+  .pr-shell-wordmark { display: none !important; }
+  .pr-shell-id-domain { display: none !important; }
+}
+
+/* ============================================================================
+   THEME STUDIO SLIDE-OVER DRAWER (z-index: 9000)
+   ============================================================================ */
+.pr-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 8999;
+  background: rgba(2, 6, 23, 0.58);
+  backdrop-filter: blur(4px);
+  display: none;
+}
+.pr-drawer-backdrop.open { display: block; }
+
+.pr-theme-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(370px, 94vw);
+  z-index: 9000;
+  background: var(--pr-bg-elevated) !important;
+  color: var(--pr-text) !important;
+  border-left: 1px solid var(--pr-border-strong) !important;
+  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.55);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif !important;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(104%);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pr-theme-drawer.open { transform: translateX(0); }
+
+.pr-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--pr-border);
+}
+.pr-drawer-head h3 {
+  margin: 0 !important;
+  font-size: 15px !important;
+  font-weight: 800 !important;
+  color: var(--pr-text-strong) !important;
+}
+.pr-drawer-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.pr-sec-label {
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.7px !important;
+  text-transform: uppercase !important;
+  color: var(--pr-muted) !important;
+  margin: 0 0 7px !important;
+}
+.pr-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.pr-swatch {
+  display: flex !important;
+  align-items: center !important;
+  gap: 8px !important;
+  width: 100% !important;
+  padding: 8px 10px !important;
+  margin: 0 !important;
+  border-radius: 9px !important;
+  border: 1px solid var(--pr-border) !important;
+  background: var(--pr-surface) !important;
+  color: var(--pr-text-strong) !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+  text-align: left !important;
+}
+.pr-swatch.active {
+  border-color: var(--pr-accent) !important;
+  box-shadow: 0 0 0 2px var(--pr-accent-glow);
+}
+.pr-swatch-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+.pr-drawer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.pr-theme-drawer input[type="text"],
+.pr-theme-drawer select {
+  width: 100% !important;
+  padding: 7px 10px !important;
+  border-radius: 7px !important;
+  border: 1px solid var(--pr-border) !important;
+  background: var(--pr-input-bg) !important;
+  color: var(--pr-text-strong) !important;
+  font-size: 12.5px !important;
+  box-sizing: border-box !important;
+}
+.pr-theme-drawer input[type="range"] {
+  width: 140px !important;
+  accent-color: var(--pr-accent);
+  cursor: pointer;
+}
+.pr-theme-drawer input[type="color"] {
+  width: 44px !important;
+  height: 30px !important;
+  padding: 2px !important;
+  border-radius: 6px !important;
+  border: 1px solid var(--pr-border) !important;
+  background: var(--pr-input-bg) !important;
+  cursor: pointer;
+}
+.pr-drawer-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  gap: 6px !important;
+  width: auto !important;
+  padding: 7px 12px !important;
+  border-radius: 7px !important;
+  border: 1px solid var(--pr-border) !important;
+  background: var(--pr-surface-2) !important;
+  color: var(--pr-text-strong) !important;
+  font-size: 12px !important;
+  font-weight: 700 !important;
+  cursor: pointer !important;
+}
+.pr-drawer-btn.primary {
+  background: var(--pr-accent) !important;
+  border-color: var(--pr-accent) !important;
+  color: #ffffff !important;
+}
+.pr-drawer-status {
+  font-size: 11.5px;
+  color: var(--pr-muted);
+  min-height: 16px;
+}

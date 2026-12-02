@@ -14,6 +14,8 @@ pub struct ExposeServiceRequest {
     pub name: String,
     pub local_port: u16,
     #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(default)]
     pub allowed_handles: Vec<String>,
 }
 
@@ -28,6 +30,8 @@ pub struct StartTunnelRequest {
     #[serde(default)]
     pub bind_address: Option<String>,
     pub local_listen_port: u16,
+    #[serde(default)]
+    pub protocol: Option<String>,
     pub target_handle: String,
     pub target_port: u16,
 }
@@ -40,11 +44,30 @@ pub struct StopTunnelRequest {
 pub fn router() -> Router<Arc<Mutex<NodeState>>> {
     Router::new()
         .route("/api/bridge/status", get(api_bridge_status_handler))
+        .route("/api/bridge/probe", post(api_bridge_probe_handler))
         .route("/api/bridge/expose", post(api_bridge_expose_handler))
         .route("/api/bridge/unexpose", post(api_bridge_unexpose_handler))
         .route("/api/bridge/tunnel/start", post(api_bridge_tunnel_start_handler))
         .route("/api/bridge/tunnel/stop", post(api_bridge_tunnel_stop_handler))
         .route("/api/bridge/auto-link", post(api_bridge_auto_link_handler))
+}
+
+pub async fn api_bridge_probe_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+) -> impl IntoResponse {
+    let bridge = {
+        let guard = state.lock().unwrap();
+        Arc::clone(&guard.bridge)
+    };
+    let routes = bridge.probe_peer_routes(&state).await;
+    let fastest = routes.first().cloned();
+    Json(serde_json::json!({
+        "success": true,
+        "count": routes.len(),
+        "fastest": fastest,
+        "routes": routes,
+    }))
+    .into_response()
 }
 
 pub async fn api_bridge_status_handler(
@@ -66,7 +89,10 @@ pub async fn api_bridge_expose_handler(
         let guard = state.lock().unwrap();
         Arc::clone(&guard.bridge)
     };
-    let srv = bridge.expose_service(req.name, req.local_port, req.allowed_handles).await;
+    let proto = req.protocol.as_deref().unwrap_or("both");
+    let srv = bridge
+        .expose_service_with_protocol(req.name, req.local_port, proto, req.allowed_handles)
+        .await;
     (StatusCode::CREATED, Json(srv)).into_response()
 }
 
@@ -91,7 +117,19 @@ pub async fn api_bridge_tunnel_start_handler(
         Arc::clone(&guard.bridge)
     };
     let bind_ip = req.bind_address.as_deref().unwrap_or("127.0.0.1");
-    match bridge.start_tunnel_with_bind(req.name, bind_ip, req.local_listen_port, req.target_handle, req.target_port, Arc::clone(&state)).await {
+    let proto = req.protocol.as_deref().unwrap_or("both");
+    match bridge
+        .start_tunnel_with_options(
+            req.name,
+            bind_ip,
+            req.local_listen_port,
+            proto,
+            req.target_handle,
+            req.target_port,
+            Arc::clone(&state),
+        )
+        .await
+    {
         Ok(tun) => (StatusCode::CREATED, Json(tun)).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -113,6 +151,8 @@ pub async fn api_bridge_tunnel_stop_handler(
 pub struct AutoLinkRequest {
     pub target_handle: String,
     pub target_port: Option<u16>,
+    #[serde(default)]
+    pub protocol: Option<String>,
     pub name: Option<String>,
 }
 
@@ -125,6 +165,7 @@ pub async fn api_bridge_auto_link_handler(
         Arc::clone(&guard.bridge)
     };
     let target_port = req.target_port.unwrap_or(25565);
+    let proto = crate::bridge::normalize_protocol(req.protocol.as_deref().unwrap_or("both"));
     let target_handle = req.target_handle.trim().trim_start_matches('@').to_string();
     if target_handle.is_empty() {
         return (
@@ -134,12 +175,14 @@ pub async fn api_bridge_auto_link_handler(
             .into_response();
     }
 
-    // Check if an existing tunnel forwards to this target_handle & target_port
+    // Check if an existing active tunnel forwards to this target_handle, target_port, and compatible protocol
     let tunnels = bridge.list_tunnels().await;
     if let Some(existing) = tunnels.iter().find(|t| {
+        let proto_covers = t.protocol == "both" || t.protocol == proto;
         t.target_handle.trim_start_matches('@').eq_ignore_ascii_case(&target_handle)
             && t.target_port == target_port
-            && t.status == "Listening"
+            && proto_covers
+            && t.status != "Stopped"
     }) {
         return (
             StatusCode::OK,
@@ -147,25 +190,43 @@ pub async fn api_bridge_auto_link_handler(
                 "success": true,
                 "already_existed": true,
                 "tunnel": existing,
-                "message": format!("Reusing active LAN tunnel on {}:{}", existing.bind_address, existing.local_listen_port),
+                "message": format!(
+                    "Reusing active LAN tunnel ({}) on {}:{}",
+                    existing.protocol.to_uppercase(),
+                    existing.bind_address,
+                    existing.local_listen_port
+                ),
             })),
         )
             .into_response();
     }
 
-    // Attempt to bind target_port or find the next open local port
+    // Attempt to bind target_port or find the next open local port for the requested protocol(s)
+    let want_tcp = crate::bridge::protocol_allows_tcp(&proto);
+    let want_udp = crate::bridge::protocol_allows_udp(&proto);
+    let port_free = |p: u16| -> bool {
+        let tcp_ok = !want_tcp || std::net::TcpListener::bind(("127.0.0.1", p)).is_ok();
+        let udp_ok = !want_udp || std::net::UdpSocket::bind(("127.0.0.1", p)).is_ok();
+        tcp_ok && udp_ok
+    };
     let mut local_port = target_port;
     let mut found = false;
     for p in target_port..(target_port.saturating_add(100)) {
-        if std::net::TcpListener::bind(("127.0.0.1", p)).is_ok() {
+        if port_free(p) {
             local_port = p;
             found = true;
             break;
         }
     }
     if !found {
-        if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", 0)) {
-            if let Ok(addr) = l.local_addr() {
+        if want_tcp {
+            if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", 0)) {
+                if let Ok(addr) = l.local_addr() {
+                    local_port = addr.port();
+                }
+            }
+        } else if let Ok(u) = std::net::UdpSocket::bind(("127.0.0.1", 0)) {
+            if let Ok(addr) = u.local_addr() {
                 local_port = addr.port();
             }
         }
@@ -175,7 +236,15 @@ pub async fn api_bridge_auto_link_handler(
         .name
         .unwrap_or_else(|| format!("LAN Link -> @{}", target_handle));
     match bridge
-        .start_tunnel(name, local_port, target_handle.clone(), target_port, Arc::clone(&state))
+        .start_tunnel_with_options(
+            name,
+            "127.0.0.1",
+            local_port,
+            &proto,
+            target_handle.clone(),
+            target_port,
+            Arc::clone(&state),
+        )
         .await
     {
         Ok(tun) => (
@@ -185,8 +254,12 @@ pub async fn api_bridge_auto_link_handler(
                 "already_existed": false,
                 "tunnel": tun,
                 "message": format!(
-                    "LAN tunnel established on {}:{} forwarding to @{}:{}",
-                    tun.bind_address, tun.local_listen_port, target_handle, target_port
+                    "LAN tunnel ({}) established on {}:{} forwarding to @{}:{}",
+                    tun.protocol.to_uppercase(),
+                    tun.bind_address,
+                    tun.local_listen_port,
+                    target_handle,
+                    target_port
                 ),
             })),
         )
@@ -226,6 +299,7 @@ mod tests {
         let exp_req = ExposeServiceRequest {
             name: "Minecraft LAN World".to_string(),
             local_port: 25565,
+            protocol: Some("both".to_string()),
             allowed_handles: vec!["alice".to_string(), "bob".to_string()],
         };
         let exp_resp = api_bridge_expose_handler(State(Arc::clone(&state)), Json(exp_req)).await.into_response();
@@ -276,6 +350,7 @@ mod tests {
             name: "Bob Doom LAN".to_string(),
             bind_address: Some("127.0.0.1".to_string()),
             local_listen_port: port,
+            protocol: Some("both".to_string()),
             target_handle: "bob".to_string(),
             target_port: 7777,
         };
@@ -319,6 +394,7 @@ mod tests {
         let req = AutoLinkRequest {
             target_handle: "bob_craft".to_string(),
             target_port: Some(port),
+            protocol: Some("both".to_string()),
             name: Some("Auto MC Tunnel".to_string()),
         };
 
