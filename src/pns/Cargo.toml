@@ -1,0 +1,15 @@
+[package]
+name = "pirate-pns"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+ed25519-dalek = { version = "2.1", features = ["serde"] }
+pirate-block = { path = "../block" }
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.10"
+thiserror = "1.0"
+
+[dev-dependencies]
+rand = "0.8"

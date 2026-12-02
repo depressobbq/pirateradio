@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Cove • Peer-Hosted Forum</title>
+  <style>
+    :root { --bg:#0b1416; --panel:#131f23; --border:#25353c; --text:#f1f5f7; --muted:#8ba2ad; --orange:#ff4500; --blue:#7193ff; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:800; font-size:1.2rem; color:var(--orange); }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.88rem; font-weight:600; }
+    .nav a:hover { color:#fff; }
+    .layout { max-width:1200px; margin:20px auto; padding:0 16px; display:grid; grid-template-columns:230px 1fr; gap:18px; }
+    @media (max-width:820px) { .layout { grid-template-columns:1fr; } }
+    .sidebar, .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:14px; }
+    .comm-item { padding:8px 10px; border-radius:6px; cursor:pointer; font-weight:600; font-size:0.9rem; color:var(--muted); }
+    .comm-item:hover, .comm-item.active { background:#1c2d33; color:#fff; }
+    input, textarea, select { background:#0b1416; color:#fff; border:1px solid var(--border); border-radius:8px; padding:9px 12px; font:inherit; }
+    .btn { background:var(--orange); color:#fff; border:none; border-radius:20px; padding:8px 16px; font-weight:700; cursor:pointer; }
+    .btn.secondary { background:#1d2e35; color:#fff; }
+    .post-row { display:flex; gap:12px; background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:12px; }
+    .vote-col { display:flex; flex-direction:column; align-items:center; gap:2px; min-width:36px; }
+    .vbtn { background:none; border:none; color:var(--muted); font-size:1.1rem; cursor:pointer; padding:2px 6px; border-radius:4px; }
+    .vbtn.up.active { color:var(--orange); }
+    .vbtn.down.active { color:var(--blue); }
+    .comment { border-left:2px solid var(--border); padding-left:12px; margin-top:10px; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:50; }
+    .hidden { display:none !important; }
+    .modal { width:min(560px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🏴 The Cove <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P Community Forums</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.85rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/stash">TreasureStash</a>
+      <a href="/apps/forge">PirateForge</a>
+      <a href="/apps/tube">PirateTube</a>
+      <a href="/apps/wiki">PiratePedia</a>
+      <a href="/apps/sound">SoundWave</a>
+      <a href="/apps/paste">DeadDrop</a>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong>Communities</strong>
+        <button class="btn secondary" style="padding:4px 10px;font-size:0.78rem;" id="btn-new-comm">+ New</button>
+      </div>
+      <div class="comm-item active" onclick="selectComm('all')">🌐 All Communities</div>
+      <div id="comm-list"></div>
+    </aside>
+
+    <section>
+      <div id="feed-view">
+        <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+          <input id="cove-q" placeholder="Search threads..." style="flex:1;min-width:180px;" />
+          <select id="cove-sort">
+            <option value="hot">🔥 Hot</option>
+            <option value="top">🏆 Top</option>
+            <option value="new">🆕 New</option>
+          </select>
+          <button class="btn" id="btn-new-post">+ Create Post</button>
+        </div>
+        <div id="posts-list">Loading discussions...</div>
+      </div>
+
+      <div id="thread-view" class="hidden">
+        <button class="btn secondary" style="margin-bottom:12px;" id="btn-back-feed">← Back to Feed</button>
+        <div id="thread-post"></div>
+        <div class="card">
+          <textarea id="root-comment-input" rows="3" placeholder="Join the discussion (signed with your Ed25519 key)..." style="width:100%;margin-bottom:8px;"></textarea>
+          <button class="btn" id="btn-root-comment">Post Comment</button>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0;">Threaded Comments</h3>
+          <div id="thread-comments"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="modal-comm" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Create Peer Community</h3>
+      <input id="nc-name" placeholder="Slug (e.g. linux, retro, rust)" />
+      <input id="nc-title" placeholder="Display title" />
+      <textarea id="nc-desc" rows="2" placeholder="Description"></textarea>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="closeModals()">Cancel</button>
+        <button class="btn" id="btn-create-comm">Create c/Community</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-post" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Create Thread in The Cove</h3>
+      <select id="np-comm"></select>
+      <input id="np-title" placeholder="Post title" />
+      <input id="np-link" placeholder="Optional link URL (https://... or /pns-site)" />
+      <textarea id="np-body" rows="5" placeholder="Post text..."></textarea>
+      <label style="font-size:0.84rem;color:var(--muted);">Optional image: <input type="file" id="np-img" accept="image/*" /></label>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="closeModals()">Cancel</button>
+        <button class="btn" id="btn-create-post">Publish Thread</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentComm = 'all';
+    let currentPostId = null;
+    let allCommunities = [];
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    function closeModals() {
+      document.getElementById('modal-comm').classList.add('hidden');
+      document.getElementById('modal-post').classList.add('hidden');
+    }
+
+    async function loadCommunities() {
+      const res = await fetch('/api/cove/communities');
+      const data = await res.json();
+      allCommunities = data.communities || [];
+      document.getElementById('comm-list').innerHTML = allCommunities.map(c =>
+        `<div class="comm-item ${currentComm === c.name ? 'active' : ''}" onclick="selectComm('${esc(c.name)}')">c/${esc(c.name)}</div>`
+      ).join('');
+      document.getElementById('np-comm').innerHTML = allCommunities.map(c =>
+        `<option value="${esc(c.name)}" ${currentComm === c.name ? 'selected' : ''}>c/${esc(c.name)}</option>`
+      ).join('');
+    }
+
+    function selectComm(name) {
+      currentComm = name;
+      document.getElementById('thread-view').classList.add('hidden');
+      document.getElementById('feed-view').classList.remove('hidden');
+      loadCommunities();
+      loadPosts();
+    }
+
+    async function vote(targetId, curVote, clicked) {
+      const next = curVote === clicked ? 0 : clicked;
+      await fetch('/api/cove/vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_id: targetId, value: next })
+      });
+      if (currentPostId) openThread(currentPostId);
+      else loadPosts();
+    }
+
+    async function loadPosts() {
+      const sort = document.getElementById('cove-sort').value;
+      const q = document.getElementById('cove-q').value.trim();
+      const res = await fetch(`/api/cove/posts?community=${encodeURIComponent(currentComm)}&sort=${encodeURIComponent(sort)}&q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      const box = document.getElementById('posts-list');
+      if (!data.posts || data.posts.length === 0) {
+        box.innerHTML = '<div class="card" style="color:var(--muted);">No posts in this community yet. Start a thread!</div>';
+        return;
+      }
+      box.innerHTML = data.posts.map(p => `
+        <div class="post-row">
+          <div class="vote-col">
+            <button class="vbtn up ${p.my_vote === 1 ? 'active' : ''}" onclick="vote('${esc(p.id)}', ${p.my_vote}, 1)">▲</button>
+            <strong>${p.score}</strong>
+            <button class="vbtn down ${p.my_vote === -1 ? 'active' : ''}" onclick="vote('${esc(p.id)}', ${p.my_vote}, -1)">▼</button>
+          </div>
+          <div style="flex:1;cursor:pointer;" onclick="openThread('${esc(p.id)}')">
+            <div style="font-size:0.78rem;color:var(--muted);"><strong>c/${esc(p.community)}</strong> • Posted by @${esc(p.author_handle)} • ${new Date(p.created_at*1000).toLocaleString()}</div>
+            <h3 style="margin:4px 0 6px;">${esc(p.title)}</h3>
+            ${p.link_url ? `<div style="font-size:0.84rem;color:var(--blue);margin-bottom:6px;">🔗 ${esc(p.link_url)}</div>` : ''}
+            ${p.image_url ? `<img src="${esc(p.image_url)}" style="max-height:260px;max-width:100%;border-radius:8px;margin-bottom:6px;" />` : ''}
+            <div style="font-size:0.86rem;color:var(--muted);">💬 ${p.comment_count} comments</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function renderCommentTree(comments, parentId = null) {
+      return comments.filter(c => (c.parent_id || null) === parentId).map(c => `
+        <div class="comment">
+          <div style="font-size:0.8rem;color:var(--muted);">
+            <strong>@${esc(c.author_handle)}</strong> • ${c.score} pts • ${new Date(c.created_at*1000).toLocaleString()}
+            <button class="vbtn up ${c.my_vote === 1 ? 'active' : ''}" style="font-size:0.85rem;" onclick="vote('${esc(c.id)}', ${c.my_vote}, 1)">▲</button>
+            <button class="vbtn down ${c.my_vote === -1 ? 'active' : ''}" style="font-size:0.85rem;" onclick="vote('${esc(c.id)}', ${c.my_vote}, -1)">▼</button>
+            <button class="vbtn" style="font-size:0.78rem;" onclick="replyTo('${esc(c.id)}')">Reply</button>
+          </div>
+          <div style="margin:4px 0 6px;white-space:pre-wrap;">${esc(c.body)}</div>
+          <div id="reply-box-${esc(c.id)}"></div>
+          ${renderCommentTree(comments, c.id)}
+        </div>
+      `).join('');
+    }
+
+    function replyTo(parentId) {
+      const slot = document.getElementById('reply-box-' + parentId);
+      slot.innerHTML = `<div style="display:flex;gap:6px;margin:6px 0;"><input id="rep-in-${esc(parentId)}" placeholder="Write a reply..." style="flex:1;" /><button class="btn" onclick="submitReply('${esc(parentId)}')">Reply</button></div>`;
+    }
+
+    async function submitReply(parentId) {
+      const inp = document.getElementById('rep-in-' + parentId);
+      if (!inp || !inp.value.trim()) return;
+      await fetch(`/api/cove/post/${encodeURIComponent(currentPostId)}/comment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parent_id: parentId, body: inp.value.trim() })
+      });
+      openThread(currentPostId);
+    }
+
+    async function openThread(id) {
+      currentPostId = id;
+      document.getElementById('feed-view').classList.add('hidden');
+      document.getElementById('thread-view').classList.remove('hidden');
+      const res = await fetch('/api/cove/post/' + encodeURIComponent(id));
+      const data = await res.json();
+      const p = data.post;
+      document.getElementById('thread-post').innerHTML = `
+        <div class="post-row">
+          <div class="vote-col">
+            <button class="vbtn up ${p.my_vote === 1 ? 'active' : ''}" onclick="vote('${esc(p.id)}', ${p.my_vote}, 1)">▲</button>
+            <strong>${p.score}</strong>
+            <button class="vbtn down ${p.my_vote === -1 ? 'active' : ''}" onclick="vote('${esc(p.id)}', ${p.my_vote}, -1)">▼</button>
+          </div>
+          <div style="flex:1;">
+            <div style="font-size:0.82rem;color:var(--muted);"><strong>c/${esc(p.community)}</strong> • @${esc(p.author_handle)}</div>
+            <h2 style="margin:6px 0;">${esc(p.title)}</h2>
+            ${p.link_url ? `<p><a href="${esc(p.link_url)}" target="_blank" rel="noopener" style="color:var(--blue);">${esc(p.link_url)}</a></p>` : ''}
+            ${p.image_url ? `<img src="${esc(p.image_url)}" style="max-width:100%;max-height:480px;border-radius:8px;margin:8px 0;" />` : ''}
+            <div style="white-space:pre-wrap;line-height:1.55;">${esc(p.body)}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);align-items:center;">
+              <button class="btn secondary" style="padding:4px 10px;font-size:0.75rem;color:#fca5a5;" onclick="tagCovePost('${esc(p.id)}', 'nsfw')">🔞 Tag NSFW</button>
+              <button class="btn secondary" style="padding:4px 10px;font-size:0.75rem;" onclick="tagCovePost('${esc(p.id)}', 'spam')">🚫 Tag Spam</button>
+              <button class="btn secondary" style="padding:4px 10px;font-size:0.75rem;" onclick="tagCovePost('${esc(p.id)}', 'spoiler')">🙈 Tag Spoiler</button>
+              <button class="btn secondary" style="padding:4px 10px;font-size:0.75rem;" onclick="muteCoveAuthor('${esc(p.author_pubkey)}', '${esc(p.author_handle)}')">🔇 Mute @${esc(p.author_handle)} Locally</button>
+              <a href="/apps/curation" style="font-size:0.76rem;color:var(--blue);margin-left:auto;text-decoration:none;">🎛️ Filters &amp; Algo</a>
+            </div>
+          </div>
+        </div>
+      `;
+      document.getElementById('thread-comments').innerHTML = renderCommentTree(data.comments || [], null) || '<div style="color:var(--muted);">No comments yet.</div>';
+    }
+
+    async function tagCovePost(postId, tag) {
+      await fetch('/api/curation/tag', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_id: postId, tag })
+      });
+      loadPosts();
+    }
+
+    async function muteCoveAuthor(pubkey, handle) {
+      await fetch('/api/curation/mute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pubkey, handle, muted: true })
+      });
+      document.getElementById('btn-back-feed').click();
+    }
+
+    document.getElementById('btn-new-comm').onclick = () => document.getElementById('modal-comm').classList.remove('hidden');
+    document.getElementById('btn-new-post').onclick = () => document.getElementById('modal-post').classList.remove('hidden');
+    document.getElementById('btn-back-feed').onclick = () => { currentPostId = null; document.getElementById('thread-view').classList.add('hidden'); document.getElementById('feed-view').classList.remove('hidden'); loadPosts(); };
+    document.getElementById('btn-create-comm').onclick = async () => {
+      const name = document.getElementById('nc-name').value.trim();
+      if (!name) return;
+      await fetch('/api/cove/communities/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, title: document.getElementById('nc-title').value.trim(), description: document.getElementById('nc-desc').value.trim() })
+      });
+      closeModals();
+      await loadCommunities();
+      selectComm(name.toLowerCase());
+    };
+    document.getElementById('btn-create-post').onclick = async () => {
+      const title = document.getElementById('np-title').value.trim();
+      if (!title) return;
+      let image_cid = null;
+      const img = document.getElementById('np-img').files[0];
+      if (img) {
+        const fd = new FormData();
+        fd.append('image', img);
+        const up = await (await fetch('/api/upload/image', { method: 'POST', body: fd })).json();
+        if (up.success) image_cid = up.cid;
+      }
+      const res = await fetch('/api/cove/posts/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          community: document.getElementById('np-comm').value,
+          title,
+          link_url: document.getElementById('np-link').value.trim() || null,
+          body: document.getElementById('np-body').value.trim(),
+          image_cid
+        })
+      });
+      const data = await res.json();
+      closeModals();
+      if (data.id) openThread(data.id);
+      else loadPosts();
+    };
+    document.getElementById('btn-root-comment').onclick = async () => {
+      const inp = document.getElementById('root-comment-input');
+      if (!inp.value.trim()) return;
+      await fetch(`/api/cove/post/${encodeURIComponent(currentPostId)}/comment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parent_id: null, body: inp.value.trim() })
+      });
+      inp.value = '';
+      openThread(currentPostId);
+    };
+    document.getElementById('cove-q').oninput = loadPosts;
+    document.getElementById('cove-sort').onchange = loadPosts;
+    loadCommunities();
+    loadPosts();
+  </script>
+</body>
+</html>

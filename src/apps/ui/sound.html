@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SoundWave • Peer-Hosted Music & Audio</title>
+  <style>
+    :root { --bg:#111114; --panel:#1b1b20; --border:#2e2e36; --text:#f4f4f6; --muted:#9ca3af; --orange:#ff5500; }
+    * { box-sizing:border-box; }
+    body { margin:0; padding-bottom:92px; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:800; font-size:1.2rem; color:var(--orange); }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.88rem; font-weight:600; }
+    .nav a:hover { color:#fff; }
+    main { max-width:1100px; margin:22px auto; padding:0 18px; }
+    input, select { background:#111114; color:#fff; border:1px solid var(--border); border-radius:8px; padding:9px 12px; font:inherit; }
+    .btn { background:var(--orange); color:#fff; border:none; border-radius:20px; padding:9px 18px; font-weight:700; cursor:pointer; }
+    .btn.secondary { background:#2a2a33; color:#fff; }
+    .track-card { display:flex; gap:16px; background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:14px; margin-bottom:14px; align-items:center; flex-wrap:wrap; }
+    .cover { width:84px; height:84px; border-radius:8px; background:#09090b; display:flex; align-items:center; justify-content:center; font-size:2rem; object-fit:cover; flex-shrink:0; }
+    .player-bar { position:fixed; bottom:0; left:0; right:0; background:#18181d; border-top:1px solid var(--border); padding:10px 24px; display:flex; align-items:center; gap:16px; z-index:40; flex-wrap:wrap; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:50; }
+    .modal { width:min(520px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🎵 SoundWave <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P Music &amp; Audio</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.85rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/stash">TreasureStash</a>
+      <a href="/apps/cove">The Cove</a>
+      <a href="/apps/tube">PirateTube</a>
+      <a href="/apps/wiki">PiratePedia</a>
+      <a href="/apps/paste">DeadDrop</a>
+    </div>
+  </header>
+  <main>
+    <div style="display:flex;gap:10px;margin-bottom:18px;flex-wrap:wrap;">
+      <input id="sw-q" placeholder="Search tracks, artists, albums..." style="flex:1;min-width:200px;" />
+      <select id="sw-genre">
+        <option value="all">All Genres</option>
+        <option>Electronic</option>
+        <option>Synthwave</option>
+        <option>Rock / Metal</option>
+        <option>Hip-Hop</option>
+        <option>Ambient / Lo-Fi</option>
+        <option>Podcast</option>
+      </select>
+      <button class="btn" id="btn-open-up">⬆ Upload Track</button>
+    </div>
+    <div id="tracks-list">Loading peer-hosted tracks...</div>
+  </main>
+
+  <div class="player-bar">
+    <div style="min-width:180px;">
+      <div id="now-title" style="font-weight:700;font-size:0.95rem;">Nothing playing</div>
+      <div id="now-artist" style="font-size:0.8rem;color:var(--muted);">Select any track to stream P2P</div>
+    </div>
+    <audio id="audio-el" controls style="flex:1;min-width:240px;"></audio>
+  </div>
+
+  <div id="modal-up" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Upload Track to BLAKE3 Vault</h3>
+      <input id="ut-title" placeholder="Track title" />
+      <div style="display:flex;gap:8px;">
+        <input id="ut-artist" placeholder="Artist name" style="flex:1;" />
+        <input id="ut-album" placeholder="Album / EP (optional)" style="flex:1;" />
+      </div>
+      <select id="ut-genre">
+        <option>Electronic</option>
+        <option>Synthwave</option>
+        <option>Rock / Metal</option>
+        <option>Hip-Hop</option>
+        <option>Ambient / Lo-Fi</option>
+        <option>Podcast</option>
+      </select>
+      <label style="font-size:0.84rem;color:var(--muted);">Audio (MP3 / OGG / WAV / FLAC): <input type="file" id="ut-audio" accept="audio/*" /></label>
+      <label style="font-size:0.84rem;color:var(--muted);">Cover art (optional): <input type="file" id="ut-cover" accept="image/*" /></label>
+      <div id="ut-status" style="font-size:0.84rem;color:var(--muted);"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="document.getElementById('modal-up').classList.add('hidden')">Cancel</button>
+        <button class="btn" id="btn-do-up">Publish Track</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentTracks = [];
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+
+    async function loadTracks() {
+      const q = document.getElementById('sw-q').value.trim();
+      const genre = document.getElementById('sw-genre').value;
+      const res = await fetch(`/api/sound/tracks?q=${encodeURIComponent(q)}&genre=${encodeURIComponent(genre)}`);
+      const data = await res.json();
+      const box = document.getElementById('tracks-list');
+      currentTracks = data.tracks || [];
+      if (currentTracks.length === 0) {
+        box.innerHTML = '<div style="color:var(--muted);padding:24px;">No peer-hosted tracks yet. Click <strong>⬆ Upload Track</strong> to drop the first release!</div>';
+        return;
+      }
+      box.innerHTML = currentTracks.map((t, idx) => `
+        <div class="track-card">
+          ${t.cover_url ? `<img class="cover" src="${esc(t.cover_url)}" alt="">` : `<div class="cover">🎧</div>`}
+          <div style="flex:1;min-width:220px;">
+            <div style="font-weight:800;font-size:1.05rem;">${esc(t.title)}</div>
+            <div style="color:var(--muted);font-size:0.86rem;">${esc(t.artist)} ${t.album ? '• ' + esc(t.album) : ''} • ${esc(t.genre)}</div>
+            <div style="color:var(--muted);font-size:0.8rem;margin-top:4px;">▶ ${t.plays} plays • ❤️ ${t.likes} likes • uploaded by @${esc(t.author_handle)}</div>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <input id="cm-${esc(t.id)}" placeholder="Drop a track comment..." style="flex:1;padding:6px 10px;font-size:0.84rem;" />
+              <button class="btn secondary" style="padding:6px 12px;font-size:0.82rem;" onclick="commentTrack('${esc(t.id)}')">Comment</button>
+            </div>
+            ${(t.comments || []).slice(0,3).map(c => `<div style="font-size:0.8rem;color:#cbd5e1;margin-top:4px;"><strong>@${esc(c.author_handle)}</strong>: ${esc(c.body)}</div>`).join('')}
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn secondary" onclick="likeTrack('${esc(t.id)}')">❤️ ${t.likes}</button>
+            <button class="btn" onclick="playTrackByIdx(${idx})">▶ Play</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function playTrackByIdx(idx) {
+      if (currentTracks[idx]) playTrack(currentTracks[idx]);
+    }
+
+    function playTrack(t) {
+      const el = document.getElementById('audio-el');
+      document.getElementById('now-title').textContent = t.title;
+      document.getElementById('now-artist').textContent = `${t.artist} (${t.genre})`;
+      el.src = t.audio_url;
+      el.play().catch(() => {});
+      fetch(`/api/sound/track/${encodeURIComponent(t.id)}/play`, { method: 'POST' }).catch(() => {});
+    }
+    async function likeTrack(id) {
+      await fetch(`/api/sound/track/${encodeURIComponent(id)}/like`, { method: 'POST' });
+      loadTracks();
+    }
+    async function commentTrack(id) {
+      const inp = document.getElementById('cm-' + id);
+      if (!inp || !inp.value.trim()) return;
+      await fetch(`/api/sound/track/${encodeURIComponent(id)}/comment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: inp.value.trim() })
+      });
+      loadTracks();
+    }
+
+    document.getElementById('btn-open-up').onclick = () => document.getElementById('modal-up').classList.remove('hidden');
+    document.getElementById('btn-do-up').onclick = async () => {
+      const file = document.getElementById('ut-audio').files[0];
+      const st = document.getElementById('ut-status');
+      if (!file) { st.textContent = 'Select an audio file first.'; return; }
+      const fd = new FormData();
+      fd.append('title', document.getElementById('ut-title').value.trim());
+      fd.append('artist', document.getElementById('ut-artist').value.trim());
+      fd.append('album', document.getElementById('ut-album').value.trim());
+      fd.append('genre', document.getElementById('ut-genre').value);
+      fd.append('audio', file);
+      const cov = document.getElementById('ut-cover').files[0];
+      if (cov) fd.append('cover', cov);
+      st.textContent = 'Hashing audio to BLAKE3 vault & announcing...';
+      const res = await fetch('/api/sound/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.success) {
+        document.getElementById('modal-up').classList.add('hidden');
+        st.textContent = '';
+        loadTracks();
+      } else {
+        st.textContent = data.error || 'Upload failed';
+      }
+    };
+    document.getElementById('sw-q').oninput = loadTracks;
+    document.getElementById('sw-genre').onchange = loadTracks;
+    loadTracks();
+  </script>
+</body>
+</html>

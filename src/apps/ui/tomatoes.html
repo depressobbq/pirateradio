@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rotten Barnacles • Peer Critics &amp; Community Ratings</title>
+  <style>
+    :root { --bg:#0f1318; --panel:#181e27; --border:#2b3544; --text:#f3f5f8; --muted:#9aa6b8; --accent:#e11d48; --teal:#14b8a6; --amber:#f59e0b; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:linear-gradient(90deg, #1b2432, #2b1624); border-bottom:1px solid var(--border); color:#fff; flex-wrap:wrap; }
+    .brand { font-weight:900; font-size:1.25rem; letter-spacing:-0.3px; }
+    .nav a { color:rgba(255,255,255,0.85); text-decoration:none; margin-left:14px; font-size:0.9rem; font-weight:700; }
+    .nav a:hover { color:#fff; text-decoration:underline; }
+    main { max-width:1160px; margin:22px auto; padding:0 18px; }
+    .toolbar { display:flex; gap:10px; margin-bottom:18px; flex-wrap:wrap; }
+    input, textarea, select { background:#0f1318; color:#fff; border:1px solid var(--border); border-radius:8px; padding:9px 12px; font:inherit; }
+    .btn { background:var(--accent); color:#fff; border:none; border-radius:8px; padding:9px 18px; font-weight:700; cursor:pointer; }
+    .btn.secondary { background:#273140; color:#fff; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:16px; }
+    .tcard { background:var(--panel); border:1px solid var(--border); border-radius:10px; overflow:hidden; cursor:pointer; transition:transform .15s; }
+    .tcard:hover { transform:translateY(-2px); border-color:var(--teal); }
+    .poster { width:100%; aspect-ratio:2/3; background:#090c10; display:flex; align-items:center; justify-content:center; font-size:3rem; object-fit:cover; }
+    .score-pill { display:inline-block; font-weight:800; font-size:0.84rem; padding:4px 10px; border-radius:6px; }
+    .seaworthy { background:rgba(20,184,166,0.18); color:#2dd4bf; }
+    .barnacle { background:rgba(225,29,72,0.2); color:#fb7185; }
+    .unrated { background:#273140; color:var(--muted); }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:18px; margin-bottom:16px; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:50; }
+    .hidden { display:none !important; }
+    .modal { width:min(520px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🐚 Rotten Barnacles <span style="font-size:0.78rem;color:#2dd4bf;font-weight:700;">Everyone's a Critic • Zero Paid Shills</span></div>
+    <div class="nav">
+      <span style="font-size:0.85rem;color:var(--muted);">@__PIRATE_HANDLE__</span>
+      <a href="/">Swarm Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/forge">PirateForge</a>
+      <a href="/apps/tube">PirateTube</a>
+      <a href="/apps/live">PirateLive</a>
+      <a href="/apps/cove">The Cove</a>
+    </div>
+  </header>
+  <main>
+    <div id="catalog-view">
+      <div class="toolbar">
+        <input id="tom-search" placeholder="Search movies, shows, games, albums..." style="flex:1;min-width:220px;" />
+        <select id="tom-type">
+          <option value="all">All Media</option>
+          <option value="Movie">Movies</option>
+          <option value="TV">TV Shows</option>
+          <option value="Game">Games</option>
+          <option value="Music">Music</option>
+        </select>
+        <button class="btn" id="btn-open-add-title">+ Add Title</button>
+      </div>
+      <div class="grid" id="titles-grid">Loading peer catalog...</div>
+    </div>
+
+    <div id="detail-view" class="hidden">
+      <div class="toolbar">
+        <button class="btn secondary" id="btn-back-cat">← Back to Catalog</button>
+      </div>
+      <div class="card" id="title-hero" style="display:flex;gap:20px;flex-wrap:wrap;"></div>
+      <div class="card">
+        <h3 style="margin-top:0;">Cast Your Verdict (Everyone's a Critic · 1 Peer = 1 Equal Signed Vote)</h3>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+          <label style="font-weight:600;">Your Score (0–100%): <input id="rev-score" type="number" min="0" max="100" value="85" style="width:90px;margin-left:6px;" /></label>
+          <span style="font-size:0.82rem;color:var(--muted);">75%+ = ⚓ Shipshape · 60%+ = 🌊 Seaworthy · Under 60% = 🐚 Barnacle-Crusted</span>
+        </div>
+        <textarea id="rev-body" rows="3" placeholder="Share your honest critique with the swarm..." style="width:100%;margin-bottom:10px;"></textarea>
+        <button class="btn" id="btn-submit-review">Publish Signed Review</button>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Peer Critic Reviews</h3>
+        <div id="reviews-list"></div>
+      </div>
+    </div>
+  </main>
+
+  <div id="modal-add-title" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Add Title to Peer Catalog</h3>
+      <input id="nt-title" placeholder="Title (e.g. Big Buck Bunny)" />
+      <div style="display:flex;gap:8px;">
+        <input id="nt-year" type="number" value="2026" placeholder="Year" style="width:110px;" />
+        <select id="nt-type" style="flex:1;">
+          <option value="Movie">Movie</option>
+          <option value="TV">TV</option>
+          <option value="Game">Game</option>
+          <option value="Music">Music</option>
+        </select>
+        <input id="nt-genre" placeholder="Genre (e.g. Sci-Fi)" style="flex:1;" />
+      </div>
+      <textarea id="nt-synopsis" rows="3" placeholder="Synopsis"></textarea>
+      <label style="font-size:0.85rem;color:var(--muted);">Poster image (optional): <input type="file" id="nt-poster" accept="image/*" /></label>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="document.getElementById('modal-add-title').classList.add('hidden')">Cancel</button>
+        <button class="btn" id="btn-create-title">Add to Swarm</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentSlug = null;
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    function scoreBadge(score, label) {
+      if (score === null || score === undefined) return `<span class="score-pill unrated">🧭 ${label}</span>`;
+      const cls = score >= 60 ? 'seaworthy' : 'barnacle';
+      const ico = score >= 75 ? '⚓' : (score >= 60 ? '🌊' : '🐚');
+      return `<span class="score-pill ${cls}">${ico} ${score}%</span>`;
+    }
+
+    async function loadCatalog() {
+      const q = document.getElementById('tom-search').value.trim();
+      const mt = document.getElementById('tom-type').value;
+      const res = await fetch(`/api/tomatoes/titles?q=${encodeURIComponent(q)}&media_type=${encodeURIComponent(mt)}`);
+      const data = await res.json();
+      const grid = document.getElementById('titles-grid');
+      if (!data.titles || data.titles.length === 0) {
+        grid.innerHTML = '<div style="color:var(--muted);grid-column:1/-1;padding:24px;">No titles in peer catalog yet. Click <strong>+ Add Title</strong> to review the first movie, show, game, or album!</div>';
+        return;
+      }
+      grid.innerHTML = data.titles.map(t => `
+        <div class="tcard" onclick="openTitle('${esc(t.slug)}')">
+          ${t.poster_url ? `<img class="poster" src="${esc(t.poster_url)}" alt="">` : `<div class="poster">🎬</div>`}
+          <div style="padding:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              ${scoreBadge(t.peer_score ?? t.overall_score, 'Unrated')}
+              <span style="font-size:0.75rem;color:var(--muted);">${esc(t.media_type)} • ${t.year}</span>
+            </div>
+            <div style="font-weight:700;font-size:0.98rem;">${esc(t.title)}</div>
+            <div style="font-size:0.78rem;color:var(--muted);margin-top:3px;">${esc(t.verdict)} (${t.review_count} peer critic${t.review_count === 1 ? '' : 's'})</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function openTitle(slug) {
+      currentSlug = slug;
+      document.getElementById('catalog-view').classList.add('hidden');
+      document.getElementById('detail-view').classList.remove('hidden');
+      const res = await fetch('/api/tomatoes/title/' + encodeURIComponent(slug));
+      const data = await res.json();
+      const t = data.title;
+      const score = t.peer_score ?? t.overall_score;
+      const verdictCls = score === null || score === undefined ? 'unrated' : (score >= 60 ? 'seaworthy' : 'barnacle');
+      document.getElementById('title-hero').innerHTML = `
+        <div style="width:180px;flex-shrink:0;">
+          ${t.poster_url ? `<img class="poster" style="border-radius:8px;" src="${esc(t.poster_url)}" alt="">` : `<div class="poster" style="border-radius:8px;">🎬</div>`}
+        </div>
+        <div style="flex:1;min-width:240px;">
+          <h2 style="margin:0 0 6px;">${esc(t.title)} <span style="color:var(--muted);font-weight:400;">(${t.year})</span></h2>
+          <div style="color:var(--muted);margin-bottom:12px;">${esc(t.media_type)} • ${esc(t.genre)} • Added by @${esc(t.added_by)}</div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:14px;">
+            <div><div style="font-size:0.75rem;color:var(--muted);margin-bottom:4px;">PEER CRITICS SCORE</div>${scoreBadge(score, 'Unrated')}</div>
+            <div><div style="font-size:0.75rem;color:var(--muted);margin-bottom:4px;">VERDICT</div><span class="score-pill ${verdictCls}">${esc(t.verdict)}</span></div>
+            <div><div style="font-size:0.75rem;color:var(--muted);margin-bottom:4px;">REVIEWS</div><span class="score-pill unrated">${t.review_count} signed peer${t.review_count === 1 ? '' : 's'}</span></div>
+          </div>
+          <p style="line-height:1.5;color:#ddd;">${esc(t.synopsis || 'No synopsis provided.')}</p>
+        </div>
+      `;
+      document.getElementById('reviews-list').innerHTML = (data.reviews || []).map(r => `
+        <div style="border-top:1px solid var(--border);padding:12px 0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <strong>@${esc(r.author_handle)}</strong>
+            ${scoreBadge(r.score, '')}
+          </div>
+          <div style="white-space:pre-wrap;">${esc(r.body)}</div>
+        </div>
+      `).join('') || '<div style="color:var(--muted);">No reviews yet — be the first peer critic!</div>';
+    }
+
+    document.getElementById('btn-open-add-title').onclick = () => document.getElementById('modal-add-title').classList.remove('hidden');
+    document.getElementById('btn-back-cat').onclick = () => {
+      document.getElementById('detail-view').classList.add('hidden');
+      document.getElementById('catalog-view').classList.remove('hidden');
+      loadCatalog();
+    };
+    document.getElementById('btn-create-title').onclick = async () => {
+      const title = document.getElementById('nt-title').value.trim();
+      if (!title) return;
+      let poster_cid = null;
+      const posterFile = document.getElementById('nt-poster').files[0];
+      if (posterFile) {
+        const fd = new FormData();
+        fd.append('poster', posterFile);
+        const upRes = await fetch('/api/upload/image', { method: 'POST', body: fd });
+        const upData = await upRes.json();
+        if (upData.success) poster_cid = upData.cid;
+      }
+      const res = await fetch('/api/tomatoes/titles/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          year: parseInt(document.getElementById('nt-year').value, 10) || 2026,
+          media_type: document.getElementById('nt-type').value,
+          genre: document.getElementById('nt-genre').value.trim(),
+          synopsis: document.getElementById('nt-synopsis').value.trim(),
+          poster_cid
+        })
+      });
+      const data = await res.json();
+      document.getElementById('modal-add-title').classList.add('hidden');
+      if (data.slug) openTitle(data.slug);
+      else loadCatalog();
+    };
+    document.getElementById('btn-submit-review').onclick = async () => {
+      const score = Math.max(0, Math.min(100, parseInt(document.getElementById('rev-score').value, 10) || 0));
+      const body = document.getElementById('rev-body').value.trim();
+      await fetch(`/api/tomatoes/title/${encodeURIComponent(currentSlug)}/review`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ score, body })
+      });
+      document.getElementById('rev-body').value = '';
+      openTitle(currentSlug);
+    };
+    document.getElementById('tom-search').oninput = loadCatalog;
+    document.getElementById('tom-type').onchange = loadCatalog;
+    loadCatalog();
+  </script>
+</body>
+</html>

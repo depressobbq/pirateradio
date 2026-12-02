@@ -2,6 +2,7 @@
 name = "pirate-radio"
 version = "0.1.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
 
 [workspace]
 members = [
@@ -11,19 +12,28 @@ members = [
     "src/storage",
     "src/sync",
     "src/transport",
-    "src/integrations",
 ]
 
 [dependencies]
+# Workspace Internal Crates
 pirate-block = { path = "src/block" }
 pirate-identity = { path = "src/identity" }
 pirate-pns = { path = "src/pns" }
 pirate-storage = { path = "src/storage" }
 pirate-sync = { path = "src/sync" }
 pirate-transport = { path = "src/transport" }
-pirate-integrations = { path = "src/integrations" }
 
+# External Dependencies
+axum = { version = "0.7", features = ["macros", "multipart"] }
 tokio = { version = "1.0", features = ["full"] }
-axum = "0.7"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+toml = "0.8"
+flate2 = "1.0"
+rand = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,718 @@
+use crate::{PeerAddress, TransportAdapter, TransportEvent};
+use async_trait::async_trait;
+use pirate_block::{
+    aead_decrypt, aead_encrypt, derive_transport_session_keys, seq_to_nonce, EphemeralX25519,
+};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::{broadcast, watch, Mutex};
+
+/// Maximum accepted TCP frame size (64 MiB) to protect against memory exhaustion attacks.
+const MAX_FRAME_SIZE: usize = 64 * 1024 * 1024;
+/// Outbound TCP connect timeout so unreachable/firewalled peers fail fast.
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Outbound TCP write timeout for a framed event.
+const TCP_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Broadcast channel capacity for high-throughput mesh & bridge traffic.
+const EVENT_CHANNEL_CAPACITY: usize = 2048;
+/// Maximum number of persistent outbound TCP streams cached in the peer pool.
+const MAX_CACHED_STREAMS: usize = 256;
+const HANDSHAKE_MAGIC: &[u8; 4] = b"PRX1";
+const HANDSHAKE_LEN: usize = 36;
+
+struct EncryptedPeerStream {
+    stream: TcpStream,
+    tx_key: [u8; 32],
+    tx_seq: u64,
+}
+
+const MULTICAST_GROUP_V4: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
+
+static INSTANCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn default_instance_id(port: u16) -> String {
+    let seq = INSTANCE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{:x}-{}-{}-{}", nanos, std::process::id(), port, seq)
+}
+
+fn sanitize_peer_address(peer: &mut PeerAddress, src_ip: IpAddr) {
+    if let PeerAddress::Tcp(addr) = peer {
+        if addr.ip().is_unspecified() {
+            addr.set_ip(src_ip);
+        }
+    }
+}
+
+fn sanitize_event(event: &mut TransportEvent, src_ip: IpAddr) {
+    match event {
+        TransportEvent::Ping { listening_addr } => sanitize_peer_address(listening_addr, src_ip),
+        TransportEvent::PeerDiscovered { address } => sanitize_peer_address(address, src_ip),
+        TransportEvent::PeerExchangeRequest { requester } => {
+            sanitize_peer_address(requester, src_ip)
+        }
+        TransportEvent::PeerExchangeResponse { peers } => {
+            for peer in peers {
+                sanitize_peer_address(peer, src_ip);
+            }
+        }
+        TransportEvent::BlockRequest { requester, .. } => sanitize_peer_address(requester, src_ip),
+        TransportEvent::BridgeConnect {
+            direct_addr: Some(addr),
+            ..
+        } => sanitize_peer_address(addr, src_ip),
+        TransportEvent::BridgeAck {
+            direct_addr: Some(addr),
+            ..
+        } => sanitize_peer_address(addr, src_ip),
+        _ => {}
+    }
+}
+
+/// Parses a UDP discovery beacon into `(tcp_port, optional_instance_id)`.
+/// Supports:
+/// - `PIRATE_NODE_V2:<tcp_port>:<instance_id>` (preferred; allows same-port LAN peers)
+/// - `PIRATE_NODE:<tcp_port>` (legacy compatibility)
+pub(crate) fn parse_discovery_beacon(payload: &str) -> Option<(u16, Option<&str>)> {
+    let trimmed = payload.trim();
+    if let Some(rest) = trimmed.strip_prefix("PIRATE_NODE_V2:") {
+        let mut parts = rest.splitn(2, ':');
+        let port = parts.next()?.parse::<u16>().ok()?;
+        let id = parts.next().filter(|s| !s.is_empty());
+        return Some((port, id));
+    }
+    if let Some(port_str) = trimmed.strip_prefix("PIRATE_NODE:") {
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((port, None));
+    }
+    None
+}
+
+/// Decides whether an incoming discovery beacon came from another peer (not ourselves).
+pub(crate) fn is_remote_beacon(
+    peer_port: u16,
+    peer_id: Option<&str>,
+    my_port: u16,
+    my_id: &str,
+    src_ip: IpAddr,
+) -> bool {
+    if let Some(id) = peer_id {
+        return id != my_id;
+    }
+    // Legacy beacon without instance ID: only skip if same port on loopback/unspecified
+    !(peer_port == my_port && (src_ip.is_loopback() || src_ip.is_unspecified()))
+}
+
+/// Creates a UDP discovery listener socket configured with SO_REUSEADDR so multiple
+/// Pirate Radio nodes on the same machine can simultaneously receive multicast & broadcast beacons.
+fn build_discovery_recv_socket(multicast_port: u16) -> std::io::Result<std::net::UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    // On macOS/BSD, SO_REUSEPORT is required alongside SO_REUSEADDR for multicast fan-out.
+    // On Linux, SO_REUSEADDR alone enables multicast/broadcast fan-out to ALL bound sockets,
+    // whereas SO_REUSEPORT load-balances multicast to only ONE socket — so avoid it on Linux.
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "ios"
+    ))]
+    {
+        let _ = socket.set_reuse_port(true);
+    }
+
+    let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, multicast_port);
+    if socket.bind(&bind_addr.into()).is_err() {
+        // Fallback to ephemeral port if port is exclusively held by another non-reusable process
+        let fallback = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+        socket.bind(&fallback.into())?;
+    }
+
+    let _ = socket.set_broadcast(true);
+    let _ = socket.set_multicast_loop_v4(true);
+    let _ = socket.set_multicast_ttl_v4(2);
+    let _ = socket.join_multicast_v4(&MULTICAST_GROUP_V4, &Ipv4Addr::UNSPECIFIED);
+    let _ = socket.join_multicast_v4(&MULTICAST_GROUP_V4, &Ipv4Addr::LOCALHOST);
+    socket.set_nonblocking(true)?;
+
+    Ok(socket.into())
+}
+
+/// Creates an optional loopback multicast sender socket so local-machine discovery works
+/// even when no LAN/default route is active (offline/air-gapped/container environments).
+fn build_loopback_multicast_sender() -> Option<std::net::UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).ok()?;
+    let bind_addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+    socket.bind(&bind_addr.into()).ok()?;
+    let _ = socket.set_multicast_if_v4(&Ipv4Addr::LOCALHOST);
+    let _ = socket.set_multicast_loop_v4(true);
+    let _ = socket.set_multicast_ttl_v4(1);
+    socket.set_nonblocking(true).ok()?;
+    Some(socket.into())
+}
+
+pub struct TcpTransportAdapter {
+    bind_addr: SocketAddr,
+    instance_id: String,
+    tx: broadcast::Sender<TransportEvent>,
+    /// Persistent per-peer outbound encrypted TCP connection pool (avoids per-event handshakes & TIME_WAIT churn).
+    pool: Arc<Mutex<HashMap<SocketAddr, Arc<Mutex<EncryptedPeerStream>>>>>,
+    shutdown_tx: watch::Sender<bool>,
+    task_handles: Vec<tokio::task::AbortHandle>,
+}
+
+impl Drop for TcpTransportAdapter {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        for handle in &self.task_handles {
+            handle.abort();
+        }
+    }
+}
+
+impl TcpTransportAdapter {
+    pub async fn bind(addr_str: &str) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::bind_with_options(addr_str, 9999, true, None).await
+    }
+
+    pub async fn bind_with_options(
+        addr_str: &str,
+        multicast_port: u16,
+        enable_multicast: bool,
+        node_id: Option<String>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let bind_addr: SocketAddr = addr_str.parse()?;
+        let listener = TcpListener::bind(bind_addr).await?;
+        let actual_addr = listener.local_addr()?;
+        let instance_id = node_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| default_instance_id(actual_addr.port()));
+
+        let (tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut task_handles = Vec::new();
+
+        // 1. Accept incoming TCP framed messages
+        let tx_clone = tx.clone();
+        let mut accept_shutdown_rx = shutdown_rx.clone();
+        let tcp_accept_task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = accept_shutdown_rx.changed() => {
+                        break;
+                    }
+                    accepted = listener.accept() => {
+                        if let Ok((mut socket, src_addr)) = accepted {
+                            let _ = socket.set_nodelay(true);
+                            let tx_inner = tx_clone.clone();
+                            let mut conn_shutdown_rx = accept_shutdown_rx.clone();
+                            tokio::spawn(async move {
+                                // Forward-secret X25519 + BLAKE3-AEAD transport handshake (PRX1)
+                                let mut client_hello = [0u8; HANDSHAKE_LEN];
+                                let hello_ok = tokio::select! {
+                                    _ = conn_shutdown_rx.changed() => false,
+                                    res = tokio::time::timeout(TCP_CONNECT_TIMEOUT, socket.read_exact(&mut client_hello)) => {
+                                        matches!(res, Ok(Ok(_)))
+                                    }
+                                };
+                                if !hello_ok || &client_hello[..4] != HANDSHAKE_MAGIC {
+                                    return;
+                                }
+                                let mut client_pub = [0u8; 32];
+                                client_pub.copy_from_slice(&client_hello[4..36]);
+
+                                let server_eph = EphemeralX25519::generate();
+                                let server_pub = server_eph.public_bytes();
+                                let mut server_hello = [0u8; HANDSHAKE_LEN];
+                                server_hello[..4].copy_from_slice(HANDSHAKE_MAGIC);
+                                server_hello[4..36].copy_from_slice(&server_pub);
+                                if tokio::time::timeout(TCP_WRITE_TIMEOUT, async {
+                                    socket.write_all(&server_hello).await?;
+                                    socket.flush().await
+                                })
+                                .await
+                                .is_err()
+                                {
+                                    return;
+                                }
+
+                                let Ok(shared) = server_eph.diffie_hellman(&client_pub) else {
+                                    return;
+                                };
+                                let (_tx_key, rx_key) = derive_transport_session_keys(
+                                    &shared,
+                                    &client_pub,
+                                    &server_pub,
+                                    false,
+                                );
+                                let mut rx_seq: u64 = 1;
+
+                                loop {
+                                    let mut len_bytes = [0u8; 4];
+                                    let header_ok = tokio::select! {
+                                        _ = conn_shutdown_rx.changed() => false,
+                                        res = socket.read_exact(&mut len_bytes) => res.is_ok(),
+                                    };
+                                    if !header_ok {
+                                        break;
+                                    }
+                                    let len = u32::from_be_bytes(len_bytes) as usize;
+                                    if len == 0 || len > MAX_FRAME_SIZE + 64 {
+                                        break;
+                                    }
+                                    let mut buf = vec![0u8; len];
+                                    let body_ok = tokio::select! {
+                                        _ = conn_shutdown_rx.changed() => false,
+                                        res = socket.read_exact(&mut buf) => res.is_ok(),
+                                    };
+                                    if !body_ok {
+                                        break;
+                                    }
+
+                                    let nonce = seq_to_nonce(rx_seq);
+                                    let Ok(plaintext) =
+                                        aead_decrypt(&rx_key, &nonce, HANDSHAKE_MAGIC, &buf)
+                                    else {
+                                        break;
+                                    };
+                                    rx_seq = rx_seq.wrapping_add(1);
+
+                                    if let Ok(mut event) =
+                                        serde_json::from_slice::<TransportEvent>(&plaintext)
+                                    {
+                                        sanitize_event(&mut event, src_addr.ip());
+                                        let _ = tx_inner.send(event);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        });
+        task_handles.push(tcp_accept_task.abort_handle());
+
+        // 2. Multicast + Broadcast + Loopback UDP Auto-Discovery Beacon
+        if enable_multicast && multicast_port > 0 {
+            let tx_udp = tx.clone();
+            let my_port = actual_addr.port();
+            let my_id = instance_id.clone();
+
+            let udp_task = tokio::spawn(async move {
+                let std_socket = match build_discovery_recv_socket(multicast_port) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("[UDP Discovery Error] Could not bind socket: {}", e);
+                        return;
+                    }
+                };
+
+                let udp_socket = match UdpSocket::from_std(std_socket) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("[UDP Discovery Error] Tokio conversion failed: {}", e);
+                        return;
+                    }
+                };
+
+                let loopback_mcast_tx = build_loopback_multicast_sender()
+                    .and_then(|s| UdpSocket::from_std(s).ok());
+
+                let multicast_target =
+                    SocketAddr::from(SocketAddrV4::new(MULTICAST_GROUP_V4, multicast_port));
+                let broadcast_target =
+                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::BROADCAST, multicast_port));
+                let loopback_target =
+                    SocketAddr::from(SocketAddrV4::new(Ipv4Addr::LOCALHOST, multicast_port));
+
+                let beacon_msg = format!("PIRATE_NODE_V2:{}:{}", my_port, my_id);
+                let beacon_bytes = beacon_msg.as_bytes();
+
+                let mut buf = [0u8; 512];
+                let mut interval = tokio::time::interval(Duration::from_secs(2));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+                loop {
+                    tokio::select! {
+                        _ = interval.tick() => {
+                            // 1. LAN multicast & broadcast
+                            let _ = udp_socket.send_to(beacon_bytes, multicast_target).await;
+                            let _ = udp_socket.send_to(beacon_bytes, broadcast_target).await;
+                            // 2. Loopback multicast (fans out to ALL local nodes even without default route)
+                            if let Some(ref lo_tx) = loopback_mcast_tx {
+                                let _ = lo_tx.send_to(beacon_bytes, multicast_target).await;
+                            }
+                            // 3. Loopback unicast fallback
+                            let _ = udp_socket.send_to(beacon_bytes, loopback_target).await;
+                        }
+                        Ok((len, src)) = udp_socket.recv_from(&mut buf) => {
+                            if let Ok(data) = std::str::from_utf8(&buf[..len]) {
+                                if let Some((peer_port, peer_id)) = parse_discovery_beacon(data) {
+                                    if is_remote_beacon(peer_port, peer_id, my_port, &my_id, src.ip()) {
+                                        let peer_ip = if src.ip().is_unspecified() {
+                                            IpAddr::V4(Ipv4Addr::LOCALHOST)
+                                        } else {
+                                            src.ip()
+                                        };
+                                        let peer_addr = SocketAddr::new(peer_ip, peer_port);
+                                        let _ = tx_udp.send(TransportEvent::PeerDiscovered {
+                                            address: PeerAddress::Tcp(peer_addr),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            task_handles.push(udp_task.abort_handle());
+        }
+
+        Ok(Self {
+            bind_addr: actual_addr,
+            instance_id,
+            tx,
+            pool: Arc::new(Mutex::new(HashMap::new())),
+            shutdown_tx,
+            task_handles,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.bind_addr
+    }
+
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    /// Returns the number of currently pooled persistent outbound TCP connections.
+    pub async fn pooled_connections(&self) -> usize {
+        self.pool.lock().await.len()
+    }
+
+    async fn connect_stream(
+        addr: SocketAddr,
+    ) -> Result<EncryptedPeerStream, Box<dyn std::error::Error + Send + Sync>> {
+        let mut stream = tokio::time::timeout(TCP_CONNECT_TIMEOUT, TcpStream::connect(addr))
+            .await
+            .map_err(|_| format!("TCP connect timed out to {}", addr))??;
+        let _ = stream.set_nodelay(true);
+
+        // Perform forward-secret X25519 handshake (PRX1)
+        let client_eph = EphemeralX25519::generate();
+        let client_pub = client_eph.public_bytes();
+        let mut client_hello = [0u8; HANDSHAKE_LEN];
+        client_hello[..4].copy_from_slice(HANDSHAKE_MAGIC);
+        client_hello[4..36].copy_from_slice(&client_pub);
+
+        let mut server_hello = [0u8; HANDSHAKE_LEN];
+        tokio::time::timeout(TCP_CONNECT_TIMEOUT, async {
+            stream.write_all(&client_hello).await?;
+            stream.flush().await?;
+            stream.read_exact(&mut server_hello).await
+        })
+        .await
+        .map_err(|_| format!("Encrypted TCP handshake timed out with {}", addr))??;
+
+        if &server_hello[..4] != HANDSHAKE_MAGIC {
+            return Err(format!("Peer {} failed PRX1 encrypted transport handshake", addr).into());
+        }
+        let mut server_pub = [0u8; 32];
+        server_pub.copy_from_slice(&server_hello[4..36]);
+        let shared = client_eph
+            .diffie_hellman(&server_pub)
+            .map_err(|e| format!("X25519 handshake failed with {}: {}", addr, e))?;
+        let (tx_key, _rx_key) =
+            derive_transport_session_keys(&shared, &client_pub, &server_pub, true);
+
+        Ok(EncryptedPeerStream {
+            stream,
+            tx_key,
+            tx_seq: 1,
+        })
+    }
+
+    async fn write_encrypted_frame(
+        peer: &mut EncryptedPeerStream,
+        plaintext: &[u8],
+        addr: SocketAddr,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let nonce = seq_to_nonce(peer.tx_seq);
+        let encrypted = aead_encrypt(&peer.tx_key, &nonce, HANDSHAKE_MAGIC, plaintext);
+        let len = (encrypted.len() as u32).to_be_bytes();
+        tokio::time::timeout(TCP_WRITE_TIMEOUT, async {
+            peer.stream.write_all(&len).await?;
+            peer.stream.write_all(&encrypted).await?;
+            peer.stream.flush().await
+        })
+        .await
+        .map_err(|_| format!("TCP write timed out to {}", addr))??;
+        peer.tx_seq = peer.tx_seq.wrapping_add(1);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl TransportAdapter for TcpTransportAdapter {
+    async fn send_event(
+        &self,
+        peer: &PeerAddress,
+        event: &TransportEvent,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let PeerAddress::Tcp(addr) = peer {
+            let payload = serde_json::to_vec(event)?;
+            if payload.len() > MAX_FRAME_SIZE {
+                return Err(format!(
+                    "Event payload exceeds max frame size ({} bytes)",
+                    payload.len()
+                )
+                .into());
+            }
+            // Fast path: reuse an existing persistent encrypted TCP stream to this peer.
+            let existing = { self.pool.lock().await.get(addr).cloned() };
+            if let Some(stream_arc) = existing {
+                let mut peer_stream = stream_arc.lock().await;
+                let mut probe = [0u8; 1];
+                let alive = matches!(
+                    peer_stream.stream.try_read(&mut probe),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+                );
+                if alive
+                    && Self::write_encrypted_frame(&mut peer_stream, &payload, *addr)
+                        .await
+                        .is_ok()
+                {
+                    return Ok(());
+                }
+                drop(peer_stream);
+                // Evict stale/broken socket only if it is still the same pooled handle.
+                let mut pool = self.pool.lock().await;
+                if let Some(curr) = pool.get(addr) {
+                    if Arc::ptr_eq(curr, &stream_arc) {
+                        pool.remove(addr);
+                    }
+                }
+            }
+
+            // Slow path: establish a fresh encrypted TCP connection, send frame, and cache it in the pool.
+            let mut peer_stream = Self::connect_stream(*addr).await?;
+            Self::write_encrypted_frame(&mut peer_stream, &payload, *addr).await?;
+
+            let mut pool = self.pool.lock().await;
+            if pool.len() >= MAX_CACHED_STREAMS && !pool.contains_key(addr) {
+                if let Some(evict_key) = pool.keys().next().copied() {
+                    pool.remove(&evict_key);
+                }
+            }
+            pool.insert(*addr, Arc::new(Mutex::new(peer_stream)));
+        }
+        Ok(())
+    }
+
+    async fn subscribe(&self) -> broadcast::Receiver<TransportEvent> {
+        self.tx.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_discovery_beacon_v2_and_legacy() {
+        assert_eq!(
+            parse_discovery_beacon("PIRATE_NODE_V2:9001:abc123def"),
+            Some((9001, Some("abc123def")))
+        );
+        assert_eq!(
+            parse_discovery_beacon("PIRATE_NODE:9002\n"),
+            Some((9002, None))
+        );
+        assert_eq!(parse_discovery_beacon("INVALID:123"), None);
+    }
+
+    #[test]
+    fn test_same_port_different_lan_nodes_are_not_filtered() {
+        let lan_ip: IpAddr = "192.168.1.42".parse().unwrap();
+        // Same TCP port 9001, different node IDs -> MUST be recognized as remote peer!
+        assert!(is_remote_beacon(9001, Some("node_b"), 9001, "node_a", lan_ip));
+        // Same node ID -> MUST be filtered as self
+        assert!(!is_remote_beacon(9001, Some("node_a"), 9001, "node_a", lan_ip));
+        // Legacy same-port LAN node -> recognized; legacy same-port loopback -> filtered
+        assert!(is_remote_beacon(9001, None, 9001, "node_a", lan_ip));
+        assert!(!is_remote_beacon(
+            9001,
+            None,
+            9001,
+            "node_a",
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_two_local_adapters_discover_each_other_automatically() {
+        // Use a dedicated ephemeral-ish UDP port so parallel tests never interfere
+        let udp_port = 19991;
+        let node_a = TcpTransportAdapter::bind_with_options(
+            "127.0.0.1:0",
+            udp_port,
+            true,
+            Some("node_alpha_id".to_string()),
+        )
+        .await
+        .expect("bind node A");
+        let node_b = TcpTransportAdapter::bind_with_options(
+            "127.0.0.1:0",
+            udp_port,
+            true,
+            Some("node_beta_id".to_string()),
+        )
+        .await
+        .expect("bind node B");
+
+        let port_a = node_a.local_addr().port();
+        let port_b = node_b.local_addr().port();
+        assert_ne!(port_a, port_b);
+
+        let mut rx_a = node_a.subscribe().await;
+        let mut rx_b = node_b.subscribe().await;
+
+        let discovered_by_a = tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if let Ok(TransportEvent::PeerDiscovered {
+                    address: PeerAddress::Tcp(addr),
+                }) = rx_a.recv().await
+                {
+                    if addr.port() == port_b {
+                        return true;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+
+        let discovered_by_b = tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if let Ok(TransportEvent::PeerDiscovered {
+                    address: PeerAddress::Tcp(addr),
+                }) = rx_b.recv().await
+                {
+                    if addr.port() == port_a {
+                        return true;
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+
+        assert!(discovered_by_a, "Node A must automatically discover Node B via local UDP");
+        assert!(discovered_by_b, "Node B must automatically discover Node A via local UDP");
+    }
+
+    #[tokio::test]
+    async fn test_tcp_send_and_receive_framed_event() {
+        let server = TcpTransportAdapter::bind_with_options("127.0.0.1:0", 0, false, None)
+            .await
+            .unwrap();
+        let client = TcpTransportAdapter::bind_with_options("127.0.0.1:0", 0, false, None)
+            .await
+            .unwrap();
+
+        let mut rx = server.subscribe().await;
+        let ping = TransportEvent::Ping {
+            listening_addr: PeerAddress::Tcp(client.local_addr()),
+        };
+
+        client
+            .send_event(&PeerAddress::Tcp(server.local_addr()), &ping)
+            .await
+            .expect("send ping");
+
+        let received = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("timed out waiting for TCP event")
+            .expect("recv event");
+
+        match received {
+            TransportEvent::Ping {
+                listening_addr: PeerAddress::Tcp(addr),
+            } => assert_eq!(addr.port(), client.local_addr().port()),
+            other => panic!("Unexpected event: {:?}", other),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_tcp_connection_pool_reuses_stream_and_recovers_after_restart() {
+        let server = TcpTransportAdapter::bind_with_options("127.0.0.1:0", 0, false, None)
+            .await
+            .unwrap();
+        let server_addr = server.local_addr();
+        let client = TcpTransportAdapter::bind_with_options("127.0.0.1:0", 0, false, None)
+            .await
+            .unwrap();
+
+        let mut rx = server.subscribe().await;
+        let ping = TransportEvent::Ping {
+            listening_addr: PeerAddress::Tcp(client.local_addr()),
+        };
+
+        // Send 8 events back-to-back over the pooled persistent connection
+        for _ in 0..8 {
+            client
+                .send_event(&PeerAddress::Tcp(server_addr), &ping)
+                .await
+                .expect("pooled send");
+        }
+        assert_eq!(
+            client.pooled_connections().await,
+            1,
+            "All 8 events to the same peer must reuse a single pooled TCP stream"
+        );
+        for _ in 0..8 {
+            let evt = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .expect("timed out")
+                .expect("recv");
+            assert!(matches!(evt, TransportEvent::Ping { .. }));
+        }
+
+        // Simulate peer restart on the exact same port: drop old server, bind fresh server
+        drop(rx);
+        drop(server);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        let server2 = TcpTransportAdapter::bind_with_options(
+            &format!("127.0.0.1:{}", server_addr.port()),
+            0,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+        let mut rx2 = server2.subscribe().await;
+
+        client
+            .send_event(&PeerAddress::Tcp(server_addr), &ping)
+            .await
+            .expect("auto-reconnect after peer restart");
+
+        let evt = tokio::time::timeout(Duration::from_secs(3), rx2.recv())
+            .await
+            .expect("timed out waiting for reconnected event")
+            .expect("recv");
+        assert!(matches!(evt, TransportEvent::Ping { .. }));
+    }
+}

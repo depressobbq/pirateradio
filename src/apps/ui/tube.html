@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PirateTube • Peer-Hosted Video</title>
+  <style>
+    :root { --bg:#0f0f0f; --panel:#1a1a1a; --border:#2e2e2e; --text:#f1f1f1; --muted:#aaa; --red:#ff0033; --teal:#14b8a6; --amber:#f59e0b; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:800; font-size:1.2rem; display:flex; align-items:center; gap:8px; }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.9rem; font-weight:600; }
+    .nav a:hover { color:#fff; }
+    main { max-width:1200px; margin:20px auto; padding:0 18px; }
+    .tabs { display:flex; gap:8px; margin-bottom:14px; flex-wrap:wrap; align-items:center; }
+    .tab-btn { background:#232323; color:var(--muted); border:1px solid var(--border); border-radius:20px; padding:8px 15px; font-weight:700; cursor:pointer; font-size:0.86rem; text-decoration:none; display:inline-flex; align-items:center; gap:5px; }
+    .tab-btn.active { background:#fff; color:#0f0f0f; border-color:#fff; }
+    .tab-btn.reset-btn { background:rgba(245,158,11,0.14); color:#fbbf24; border-color:rgba(245,158,11,0.35); }
+    .tab-btn.reset-btn:hover { background:rgba(245,158,11,0.25); }
+    .sub-strip { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px; align-items:center; }
+    .sub-chip { background:#222; color:#eee; border:1px solid var(--border); border-radius:16px; padding:5px 12px; font-size:0.82rem; font-weight:600; cursor:pointer; }
+    .sub-chip.active { background:var(--red); border-color:var(--red); color:#fff; }
+    .toolbar { display:flex; gap:10px; margin-bottom:16px; flex-wrap:wrap; align-items:center; }
+    input, textarea, select { background:#121212; color:#fff; border:1px solid var(--border); border-radius:8px; padding:9px 12px; font:inherit; }
+    .btn { background:var(--red); color:#fff; border:none; border-radius:20px; padding:9px 18px; font-weight:700; cursor:pointer; }
+    .btn.secondary { background:#272727; color:#fff; }
+    .btn.subscribed { background:#272727; color:#e5e5e5; border:1px solid #444; }
+    .btn.warn { background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.4); }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr)); gap:18px; }
+    .vcard { background:var(--panel); border:1px solid var(--border); border-radius:12px; overflow:hidden; cursor:pointer; transition:transform .15s; }
+    .vcard:hover { transform:translateY(-2px); border-color:#555; }
+    .thumb { width:100%; aspect-ratio:16/9; background:#000; display:flex; align-items:center; justify-content:center; font-size:2.6rem; object-fit:cover; }
+    .vmeta { padding:12px; }
+    .tag-pill { display:inline-block; background:#252529; color:#cbd5e1; border:1px solid #35353c; border-radius:12px; padding:2px 8px; font-size:0.72rem; font-weight:600; margin-right:5px; margin-top:4px; }
+    .tag-pill.nsfw { background:rgba(239,68,68,0.18); color:#fca5a5; border-color:rgba(239,68,68,0.45); }
+    .algo-pill { display:inline-block; background:rgba(20,184,166,0.14); color:#2dd4bf; border-radius:10px; padding:2px 8px; font-size:0.71rem; font-weight:700; margin-top:5px; }
+    .filter-banner { background:#181e24; border:1px solid #2b3847; color:#94a3b8; border-radius:8px; padding:8px 12px; font-size:0.82rem; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+    .player-wrap { background:#000; border-radius:12px; overflow:hidden; margin-bottom:14px; }
+    video { width:100%; max-height:72vh; display:block; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:14px; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:50; }
+    .modal { width:min(540px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">📺 PirateTube <span style="font-size:0.75rem;color:var(--muted);font-weight:600;">P2P Video</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.85rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Swarm Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/curation">🎛️ Filters &amp; Algo</a>
+      <a href="/apps/live">PirateLive</a>
+      <a href="/apps/cove">The Cove</a>
+      <a href="/apps/stash">TreasureStash</a>
+      <a href="/apps/sound">SoundWave</a>
+    </div>
+  </header>
+  <main>
+    <div id="grid-view">
+      <div class="tabs">
+        <button class="tab-btn active" id="tab-foryou">✨ For You</button>
+        <button class="tab-btn" id="tab-latest">🕒 Latest</button>
+        <button class="tab-btn" id="tab-subs">🔔 Subscriptions (<span id="sub-count">0</span>)</button>
+        <div style="flex:1;"></div>
+        <button class="tab-btn reset-btn" id="btn-reset-algo" title="Reset your local ranking weights back to neutral">♻️ Reset Algorithm</button>
+        <a class="tab-btn" href="/apps/curation">🎛️ Content Filters</a>
+        <button class="btn" id="btn-open-upload">⬆ Upload Video</button>
+      </div>
+
+      <div id="algo-toast" class="filter-banner hidden" style="border-color:var(--teal);color:#2dd4bf;"></div>
+      <div id="filter-status" class="filter-banner hidden"></div>
+      <div id="subs-strip" class="sub-strip hidden"></div>
+
+      <div class="toolbar">
+        <input id="tube-search" placeholder="Search peer-hosted videos or community tags..." style="flex:1;min-width:220px;" />
+        <select id="tube-cat">
+          <option value="all">All Categories</option>
+          <option value="General">General</option>
+          <option value="Gaming">Gaming</option>
+          <option value="Tech">Tech</option>
+          <option value="Music">Music</option>
+          <option value="Film">Film</option>
+        </select>
+      </div>
+      <div class="grid" id="video-grid">Loading videos...</div>
+    </div>
+
+    <div id="watch-view" class="hidden">
+      <div class="toolbar">
+        <button class="btn secondary" id="btn-back-grid">← Back to Feed</button>
+      </div>
+      <div class="player-wrap">
+        <video id="video-player" controls playsinline></video>
+      </div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2 id="watch-title" style="margin:0 0 8px;"></h2>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+              <strong id="watch-channel" style="font-size:0.96rem;"></strong>
+              <span id="watch-sub-count" style="color:var(--muted);font-size:0.84rem;">0 subscribers</span>
+              <button class="btn" id="btn-watch-subscribe" style="padding:6px 14px;font-size:0.84rem;">🔔 Subscribe</button>
+              <button class="btn secondary" id="btn-watch-mute" style="padding:6px 12px;font-size:0.8rem;" title="Hide this creator locally without deleting anything from the swarm">🔇 Mute Locally</button>
+            </div>
+            <div id="watch-meta" style="color:var(--muted);font-size:0.85rem;"></div>
+          </div>
+          <button class="btn secondary" id="btn-like-video">👍 Like (<span id="watch-likes">0</span>)</button>
+        </div>
+        <p id="watch-desc" style="white-space:pre-wrap;color:#ddd;margin-top:12px;"></p>
+
+        <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
+          <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px;">🏷️ Collaborative Peer Tags <span style="color:var(--muted);font-weight:400;">(signed by peers — drives local filters &amp; discovery, zero central takedowns)</span></div>
+          <div id="watch-peer-tags" style="margin-bottom:8px;"></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button class="btn warn" style="padding:4px 10px;font-size:0.76rem;" onclick="tagCurrentVideo('nsfw')">🔞 Tag NSFW</button>
+            <button class="btn secondary" style="padding:4px 10px;font-size:0.76rem;" onclick="tagCurrentVideo('gore')">⚠️ Tag Gore</button>
+            <button class="btn secondary" style="padding:4px 10px;font-size:0.76rem;" onclick="tagCurrentVideo('spam')">🚫 Tag Spam</button>
+            <button class="btn secondary" style="padding:4px 10px;font-size:0.76rem;" onclick="tagCurrentVideo('spoiler')">🙈 Tag Spoiler</button>
+            <input id="custom-tag-input" placeholder="Add topic tag (e.g. rust, tutorial)" style="padding:5px 10px;font-size:0.8rem;width:210px;" />
+            <button class="btn secondary" style="padding:5px 12px;font-size:0.78rem;" id="btn-add-custom-tag">+ Add Tag</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Comments</h3>
+        <div style="display:flex;gap:8px;margin-bottom:14px;">
+          <input id="comment-input" placeholder="Add a signed peer comment..." style="flex:1;" />
+          <button class="btn" id="btn-post-comment">Comment</button>
+        </div>
+        <div id="comments-box"></div>
+      </div>
+    </div>
+  </main>
+
+  <div id="modal-upload" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Upload Video to BLAKE3 Vault</h3>
+      <input id="up-title" placeholder="Video title" />
+      <textarea id="up-desc" rows="3" placeholder="Description"></textarea>
+      <div style="display:flex;gap:8px;">
+        <select id="up-cat" style="flex:1;">
+          <option value="General">General</option>
+          <option value="Gaming">Gaming</option>
+          <option value="Tech">Tech</option>
+          <option value="Music">Music</option>
+          <option value="Film">Film</option>
+        </select>
+        <input id="up-tags" placeholder="Tags (comma-separated)" style="flex:1;" />
+      </div>
+      <label style="font-size:0.85rem;color:#fca5a5;display:flex;align-items:center;gap:8px;">
+        <input type="checkbox" id="up-nsfw" />
+        <span>🔞 Mark as NSFW (hidden from front page unless viewer subscribes or opts in)</span>
+      </label>
+      <label style="font-size:0.85rem;color:var(--muted);">Video file (MP4 / WebM / OGG): <input type="file" id="up-video" accept="video/mp4,video/webm,video/ogg" /></label>
+      <label style="font-size:0.85rem;color:var(--muted);">Thumbnail image (optional): <input type="file" id="up-thumb" accept="image/*" /></label>
+      <div id="up-status" style="font-size:0.85rem;color:var(--muted);"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="document.getElementById('modal-upload').classList.add('hidden')">Cancel</button>
+        <button class="btn" id="btn-do-upload">Publish to Swarm</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentVideoId = null;
+    let currentVideoObj = null;
+    let currentVideos = [];
+    let activeTab = 'for_you'; // 'for_you' | 'latest' | 'subs'
+    let activeChannelPk = '';
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+
+    function showToast(msg) {
+      const el = document.getElementById('algo-toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      setTimeout(() => el.classList.add('hidden'), 3200);
+    }
+
+    async function loadSubscriptions() {
+      const res = await fetch('/api/tube/subscriptions');
+      const data = await res.json();
+      const subs = data.subscriptions || [];
+      document.getElementById('sub-count').textContent = subs.length;
+      const strip = document.getElementById('subs-strip');
+      if (activeTab !== 'subs') {
+        strip.classList.add('hidden');
+        return;
+      }
+      strip.classList.remove('hidden');
+      if (subs.length === 0) {
+        strip.innerHTML = '<span style="color:var(--muted);font-size:0.86rem;">No channel subscriptions yet — click <strong>🔔 Subscribe</strong> on any creator to follow their uploads!</span>';
+        return;
+      }
+      strip.innerHTML = `
+        <button class="sub-chip ${activeChannelPk === '' ? 'active' : ''}" onclick="filterSubChannel('')">All Subscribed (${subs.length})</button>
+        ${subs.map(s => `
+          <button class="sub-chip ${activeChannelPk === s.channel_pubkey ? 'active' : ''}" onclick="filterSubChannel('${esc(s.channel_pubkey)}')">
+            @${esc(s.channel_handle)} (${s.subscriber_count})
+          </button>
+        `).join('')}
+      `;
+    }
+
+    function filterSubChannel(pk) {
+      activeChannelPk = pk;
+      loadSubscriptions();
+      loadVideos();
+    }
+
+    async function loadVideos() {
+      const q = document.getElementById('tube-search').value.trim();
+      const cat = document.getElementById('tube-cat').value;
+      const params = new URLSearchParams();
+      if (q) params.set('q', q);
+      if (cat) params.set('category', cat);
+      if (activeTab === 'subs') {
+        params.set('subscribed', 'true');
+        params.set('sort', 'latest');
+      } else {
+        params.set('sort', activeTab);
+      }
+      if (activeChannelPk) params.set('channel', activeChannelPk);
+
+      const res = await fetch(`/api/tube/videos?${params.toString()}`);
+      const data = await res.json();
+
+      const fBanner = document.getElementById('filter-status');
+      if ((data.filtered_count || 0) > 0) {
+        fBanner.classList.remove('hidden');
+        fBanner.innerHTML = `
+          <span>🛡️ <strong>${data.filtered_count}</strong> video${data.filtered_count === 1 ? '' : 's'} hidden locally by your content filters (NSFW / muted peers / keywords). Nothing is deleted from the swarm.</span>
+          <a href="/apps/curation" style="color:#38bdf8;font-weight:700;text-decoration:none;">Adjust Filters →</a>
+        `;
+      } else {
+        fBanner.classList.add('hidden');
+      }
+
+      const grid = document.getElementById('video-grid');
+      currentVideos = data.videos || [];
+      if (currentVideos.length === 0) {
+        grid.innerHTML = activeTab === 'subs'
+          ? '<div style="color:var(--muted);grid-column:1/-1;padding:24px;">No videos from your subscribed channels yet. Subscribe to creators from <strong>✨ For You</strong>!</div>'
+          : '<div style="color:var(--muted);grid-column:1/-1;padding:24px;">No visible peer-hosted videos match your current filters.</div>';
+        return;
+      }
+      grid.innerHTML = currentVideos.map((v, idx) => `
+        <div class="vcard" onclick="watchVideo('${esc(v.id)}')">
+          ${v.thumbnail_url ? `<img class="thumb" src="${esc(v.thumbnail_url)}" alt="">` : `<div class="thumb">🎬</div>`}
+          <div class="vmeta">
+            <div style="font-weight:700;font-size:1rem;margin-bottom:4px;">${esc(v.title)}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+              <span style="color:var(--muted);font-size:0.82rem;">@${esc(v.author_handle)} • ${esc(v.category)}</span>
+              <button class="btn ${v.is_subscribed ? 'subscribed' : ''}" style="padding:3px 10px;font-size:0.74rem;" onclick="event.stopPropagation(); toggleSubByIdx(${idx})">
+                ${v.is_subscribed ? '✓ Subscribed' : '🔔 Subscribe'}
+              </button>
+            </div>
+            <div style="color:var(--muted);font-size:0.78rem;">👁 ${v.views} views • 👍 ${v.likes} • 💬 ${v.comments} • ${v.subscriber_count} subs</div>
+            ${activeTab === 'for_you' && v.algo_reason ? `<div class="algo-pill">✨ ${esc(v.algo_reason)}</div>` : ''}
+            <div>
+              ${(v.peer_tags || []).slice(0, 4).map(pt => `<span class="tag-pill ${pt.tag === 'nsfw' || pt.tag === 'gore' ? 'nsfw' : ''}">#${esc(pt.tag)} (${pt.count})</span>`).join('')}
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function toggleSubscribe(channelPubkey, channelHandle) {
+      await fetch('/api/tube/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel_pubkey: channelPubkey, channel_handle: channelHandle })
+      });
+      await loadSubscriptions();
+      if (currentVideoId) await refreshWatch();
+      else await loadVideos();
+    }
+
+    function toggleSubByIdx(idx) {
+      const v = currentVideos[idx];
+      if (v) toggleSubscribe(v.author_pubkey, v.author_handle);
+    }
+
+    async function tagCurrentVideo(tag) {
+      if (!currentVideoId || !tag.trim()) return;
+      await fetch('/api/curation/tag', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_id: currentVideoId, tag: tag.trim() })
+      });
+      await refreshWatch();
+    }
+
+    async function watchVideo(id) {
+      currentVideoId = id;
+      document.getElementById('grid-view').classList.add('hidden');
+      document.getElementById('watch-view').classList.remove('hidden');
+      fetch(`/api/tube/video/${encodeURIComponent(id)}/view`, { method: 'POST' }).catch(() => {});
+      await refreshWatch();
+    }
+
+    async function refreshWatch() {
+      const res = await fetch(`/api/tube/video/${encodeURIComponent(currentVideoId)}`);
+      const data = await res.json();
+      const v = data.video;
+      currentVideoObj = v;
+      const player = document.getElementById('video-player');
+      if (player.getAttribute('src') !== v.video_url) {
+        player.setAttribute('src', v.video_url);
+      }
+      document.getElementById('watch-title').textContent = v.title;
+      document.getElementById('watch-channel').textContent = '@' + v.author_handle;
+      document.getElementById('watch-sub-count').textContent = `${v.subscriber_count || 0} subscriber${(v.subscriber_count || 0) === 1 ? '' : 's'}`;
+      const subBtn = document.getElementById('btn-watch-subscribe');
+      subBtn.textContent = v.is_subscribed ? '✓ Subscribed' : '🔔 Subscribe';
+      subBtn.className = v.is_subscribed ? 'btn subscribed' : 'btn';
+      const muteBtn = document.getElementById('btn-watch-mute');
+      muteBtn.textContent = v.is_muted ? '🔊 Unmute Locally' : '🔇 Mute Locally';
+      document.getElementById('watch-meta').textContent = `${v.category} • ${v.views} views • ${(v.size_bytes / (1024*1024)).toFixed(2)} MB • CID ${v.video_cid.slice(0,12)}...`;
+      document.getElementById('watch-likes').textContent = v.likes;
+      document.getElementById('watch-desc').textContent = v.description || '';
+
+      const ptags = v.peer_tags || [];
+      const uploaderTags = (v.tags || []).map(t => `<span class="tag-pill ${t === 'nsfw' || t === 'gore' ? 'nsfw' : ''}">#${esc(t)} (creator)</span>`).join('');
+      const peerTagHtml = ptags.map(pt => `<span class="tag-pill ${pt.tag === 'nsfw' || pt.tag === 'gore' ? 'nsfw' : ''}">#${esc(pt.tag)} (${pt.count} peer${pt.count === 1 ? '' : 's'})</span>`).join('');
+      document.getElementById('watch-peer-tags').innerHTML = (uploaderTags + peerTagHtml) || '<span style="color:var(--muted);font-size:0.8rem;">No community tags yet.</span>';
+
+      document.getElementById('comments-box').innerHTML = (data.comments || []).map(c => `
+        <div style="border-top:1px solid var(--border);padding:10px 0;">
+          <div style="font-weight:700;font-size:0.86rem;">@${esc(c.author_handle)} <span style="color:var(--muted);font-weight:400;">${new Date(c.created_at*1000).toLocaleString()}</span></div>
+          <div style="margin-top:4px;">${esc(c.body)}</div>
+        </div>
+      `).join('') || '<div style="color:var(--muted);font-size:0.88rem;">No comments yet.</div>';
+    }
+
+    function setTab(mode) {
+      activeTab = mode;
+      activeChannelPk = '';
+      document.getElementById('tab-foryou').classList.toggle('active', mode === 'for_you');
+      document.getElementById('tab-latest').classList.toggle('active', mode === 'latest');
+      document.getElementById('tab-subs').classList.toggle('active', mode === 'subs');
+      loadSubscriptions();
+      loadVideos();
+    }
+
+    document.getElementById('tab-foryou').onclick = () => setTab('for_you');
+    document.getElementById('tab-latest').onclick = () => setTab('latest');
+    document.getElementById('tab-subs').onclick = () => setTab('subs');
+    document.getElementById('btn-reset-algo').onclick = async () => {
+      await fetch('/api/curation/algo/reset', { method: 'POST' });
+      showToast('♻️ Local feed algorithm weights reset to neutral defaults!');
+      loadVideos();
+    };
+    document.getElementById('btn-watch-subscribe').onclick = () => {
+      if (currentVideoObj) toggleSubscribe(currentVideoObj.author_pubkey, currentVideoObj.author_handle);
+    };
+    document.getElementById('btn-watch-mute').onclick = async () => {
+      if (!currentVideoObj) return;
+      await fetch('/api/curation/mute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pubkey: currentVideoObj.author_pubkey,
+          handle: currentVideoObj.author_handle,
+          muted: !currentVideoObj.is_muted
+        })
+      });
+      await refreshWatch();
+    };
+    document.getElementById('btn-add-custom-tag').onclick = () => {
+      const inp = document.getElementById('custom-tag-input');
+      if (inp.value.trim()) {
+        tagCurrentVideo(inp.value.trim());
+        inp.value = '';
+      }
+    };
+    document.getElementById('btn-open-upload').onclick = () => document.getElementById('modal-upload').classList.remove('hidden');
+    document.getElementById('btn-back-grid').onclick = () => {
+      const p = document.getElementById('video-player');
+      p.pause();
+      p.removeAttribute('src');
+      currentVideoId = null;
+      currentVideoObj = null;
+      document.getElementById('watch-view').classList.add('hidden');
+      document.getElementById('grid-view').classList.remove('hidden');
+      loadSubscriptions();
+      loadVideos();
+    };
+    document.getElementById('btn-do-upload').onclick = async () => {
+      const file = document.getElementById('up-video').files[0];
+      const st = document.getElementById('up-status');
+      if (!file) { st.textContent = 'Select a video file first.'; return; }
+      const fd = new FormData();
+      fd.append('title', document.getElementById('up-title').value.trim());
+      fd.append('description', document.getElementById('up-desc').value.trim());
+      fd.append('category', document.getElementById('up-cat').value);
+      let tags = document.getElementById('up-tags').value.trim();
+      if (document.getElementById('up-nsfw').checked) {
+        tags = tags ? `${tags},nsfw` : 'nsfw';
+      }
+      fd.append('tags', tags);
+      fd.append('video', file);
+      const thumb = document.getElementById('up-thumb').files[0];
+      if (thumb) fd.append('thumbnail', thumb);
+      st.textContent = 'Hashing BLAKE3 blocks & publishing to swarm...';
+      const res = await fetch('/api/tube/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.success) {
+        document.getElementById('modal-upload').classList.add('hidden');
+        watchVideo(data.id);
+      } else {
+        st.textContent = data.error || 'Upload failed';
+      }
+    };
+    document.getElementById('btn-like-video').onclick = async () => {
+      await fetch(`/api/tube/video/${encodeURIComponent(currentVideoId)}/like`, { method: 'POST' });
+      refreshWatch();
+    };
+    document.getElementById('btn-post-comment').onclick = async () => {
+      const inp = document.getElementById('comment-input');
+      if (!inp.value.trim()) return;
+      await fetch(`/api/tube/video/${encodeURIComponent(currentVideoId)}/comment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body: inp.value.trim() })
+      });
+      inp.value = '';
+      refreshWatch();
+    };
+    document.getElementById('tube-search').oninput = loadVideos;
+    document.getElementById('tube-cat').onchange = loadVideos;
+    loadSubscriptions();
+    loadVideos();
+  </script>
+</body>
+</html>

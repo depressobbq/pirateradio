@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PiratePedia • Peer-Hosted Encyclopedia</title>
+  <style>
+    :root { --bg:#101418; --panel:#181e24; --border:#2b3540; --text:#e8edf2; --muted:#9aa7b4; --link:#6cb4ff; --accent:#3366cc; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:Georgia,"Times New Roman",serif; background:var(--bg); color:var(--text); }
+    header, .ui { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:800; font-size:1.2rem; }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.88rem; font-weight:600; }
+    .nav a:hover { color:#fff; }
+    main { max-width:1040px; margin:24px auto; padding:0 18px; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:22px; margin-bottom:16px; }
+    input, textarea, select { background:#101418; color:#fff; border:1px solid var(--border); border-radius:6px; padding:9px 12px; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; font-size:0.94rem; }
+    .btn { background:var(--accent); color:#fff; border:none; border-radius:6px; padding:8px 16px; font-weight:600; cursor:pointer; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+    .btn.secondary { background:#242d37; border:1px solid var(--border); }
+    .article-body { line-height:1.75; font-size:1.05rem; }
+    .article-body a { color:var(--link); }
+    .article-body pre { background:#0c1014; border:1px solid var(--border); padding:12px; border-radius:6px; overflow:auto; font-family:monospace; font-size:0.88rem; }
+    .article-row { padding:12px 0; border-bottom:1px solid var(--border); cursor:pointer; }
+    .article-row:last-child { border-bottom:none; }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">📚 PiratePedia <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P Collaborative Wiki</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.85rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/cove">The Cove</a>
+      <a href="/apps/stash">TreasureStash</a>
+      <a href="/apps/forge">PirateForge</a>
+      <a href="/apps/sound">SoundWave</a>
+      <a href="/apps/paste">DeadDrop</a>
+    </div>
+  </header>
+  <main>
+    <div class="ui" style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+      <input id="wiki-q" placeholder="Search articles..." style="flex:1;min-width:200px;" />
+      <button class="btn secondary" id="btn-home">Index</button>
+      <button class="btn secondary" id="btn-random">🎲 Random</button>
+      <button class="btn" id="btn-new">+ New Article</button>
+    </div>
+
+    <div id="index-view" class="card">
+      <h2 style="margin-top:0;">Decentralized Knowledge Base</h2>
+      <div id="article-list" class="ui">Loading articles...</div>
+    </div>
+
+    <div id="read-view" class="hidden">
+      <div class="card">
+        <div class="ui" style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid var(--border);padding-bottom:12px;margin-bottom:16px;flex-wrap:wrap;">
+          <div>
+            <h1 id="art-title" style="margin:0;font-family:Georgia,serif;"></h1>
+            <div id="art-meta" style="color:var(--muted);font-size:0.84rem;margin-top:4px;"></div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn secondary" id="btn-edit-art">✏️ Edit</button>
+            <button class="btn secondary" id="btn-toggle-hist">🕒 History (<span id="rev-count">0</span>)</button>
+          </div>
+        </div>
+        <div id="art-body" class="article-body"></div>
+      </div>
+      <div id="history-card" class="card ui hidden">
+        <h3 style="margin-top:0;">Cryptographic Revision History</h3>
+        <div id="rev-list"></div>
+      </div>
+    </div>
+
+    <div id="edit-view" class="card ui hidden">
+      <h2 style="margin-top:0;" id="edit-heading">Create / Edit Article</h2>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <input id="ed-title" placeholder="Article Title" />
+        <input id="ed-cat" placeholder="Category (e.g. Technology, History, Science, Culture)" value="General" />
+        <textarea id="ed-md" rows="14" style="font-family:monospace;" placeholder="# Heading&#10;&#10;Write using Markdown and [[Wiki Links]]..."></textarea>
+        <input id="ed-summary" placeholder="Edit summary (e.g. Added references and architecture section)" />
+        <div style="display:flex;gap:8px;">
+          <button class="btn" id="btn-save-art">Sign & Publish Revision</button>
+          <button class="btn secondary" id="btn-cancel-edit">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let currentSlug = null;
+    let currentArticle = null;
+    let cachedArticles = [];
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+
+    function renderWikiMarkdown(md) {
+      let html = esc(md || '');
+      html = html.replace(/```([\s\S]*?)```/g, (_, code) => `<pre><code>${code.trim()}</code></pre>`);
+      html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
+      html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
+      html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
+      html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+      html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
+      html = html.replace(/`([^`]+)`/g, '<code style="background:#0c1014;padding:2px 5px;border-radius:4px;">$1</code>');
+      html = html.replace(/\[\[([^\]]+)\]\]/g, (_, target) => {
+        const slug = target.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+        return `<a href="#" onclick="openArticle('${slug}', '${esc(target)}'); return false;">${target}</a>`;
+      });
+      return html.replace(/\n\n+/g, '</p><p>').replace(/\n/g, '<br>');
+    }
+
+    function showView(name) {
+      ['index-view','read-view','edit-view'].forEach(v => document.getElementById(v).classList.toggle('hidden', v !== name));
+    }
+
+    async function loadIndex() {
+      const q = document.getElementById('wiki-q').value.trim();
+      const res = await fetch('/api/wiki/articles' + (q ? '?q=' + encodeURIComponent(q) : ''));
+      const data = await res.json();
+      cachedArticles = data.articles || [];
+      const box = document.getElementById('article-list');
+      if (cachedArticles.length === 0) {
+        box.innerHTML = '<div style="color:var(--muted);padding:12px 0;">No articles yet. Click <strong>+ New Article</strong> to write the first peer-hosted encyclopedia page!</div>';
+        return;
+      }
+      box.innerHTML = cachedArticles.map(a => `
+        <div class="article-row" onclick="openArticle('${esc(a.slug)}')">
+          <div style="color:var(--link);font-weight:700;font-size:1.05rem;">${esc(a.title)} <span style="font-size:0.78rem;color:var(--muted);font-weight:400;">[${esc(a.category)}]</span></div>
+          <div style="color:var(--muted);font-size:0.86rem;margin-top:4px;">${esc(a.snippet)}...</div>
+        </div>
+      `).join('');
+    }
+
+    async function openArticle(slug, fallbackTitle = '') {
+      currentSlug = slug;
+      const res = await fetch('/api/wiki/article/' + encodeURIComponent(slug));
+      if (res.status === 404) {
+        startEditor(slug, fallbackTitle || slug.replace(/_/g, ' '), 'General', `# ${fallbackTitle || slug}\n\nWrite this article...`);
+        return;
+      }
+      const data = await res.json();
+      currentArticle = data.article;
+      showView('read-view');
+      document.getElementById('history-card').classList.add('hidden');
+      document.getElementById('art-title').textContent = data.article.title;
+      document.getElementById('art-meta').textContent = `Category: ${data.article.category} • Last edited by @${data.article.author_handle} on ${new Date(data.article.created_at*1000).toLocaleString()}`;
+      document.getElementById('rev-count').textContent = data.revision_count;
+      document.getElementById('art-body').innerHTML = '<p>' + renderWikiMarkdown(data.article.markdown) + '</p>';
+      currentRevisions = data.revisions || [];
+      document.getElementById('rev-list').innerHTML = currentRevisions.map((r, idx) => `
+        <div style="border-top:1px solid var(--border);padding:10px 0;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+          <div>
+            <strong>Rev #${currentRevisions.length - idx}</strong> by @${esc(r.author_handle)} — <em>${esc(r.summary)}</em>
+            <div style="font-size:0.78rem;color:var(--muted);">${new Date(r.created_at*1000).toLocaleString()} • ${esc(r.id.slice(0,12))}</div>
+          </div>
+          <button class="btn secondary" onclick="restoreRevByIdx(${idx})">Load into Editor</button>
+        </div>
+      `).join('');
+    }
+
+    let currentRevisions = [];
+    function restoreRevByIdx(idx) {
+      if (currentRevisions[idx]) restoreRev(currentRevisions[idx]);
+    }
+
+    function restoreRev(r) {
+      startEditor(currentSlug, r.title, r.category, r.markdown);
+      document.getElementById('ed-summary').value = 'Restored revision ' + r.id.slice(0, 8);
+    }
+
+    function startEditor(slug, title, cat, md) {
+      currentSlug = slug;
+      document.getElementById('ed-title').value = title || '';
+      document.getElementById('ed-cat').value = cat || 'General';
+      document.getElementById('ed-md').value = md || '';
+      document.getElementById('ed-summary').value = '';
+      showView('edit-view');
+    }
+
+    document.getElementById('btn-home').onclick = () => { showView('index-view'); loadIndex(); };
+    document.getElementById('btn-new').onclick = () => startEditor('', '', 'General', '');
+    document.getElementById('btn-edit-art').onclick = () => {
+      if (currentArticle) startEditor(currentSlug, currentArticle.title, currentArticle.category, currentArticle.markdown);
+    };
+    document.getElementById('btn-toggle-hist').onclick = () => document.getElementById('history-card').classList.toggle('hidden');
+    document.getElementById('btn-cancel-edit').onclick = () => { if (currentSlug && currentArticle) showView('read-view'); else showView('index-view'); };
+    document.getElementById('btn-random').onclick = () => {
+      if (cachedArticles.length > 0) {
+        const pick = cachedArticles[Math.floor(Math.random() * cachedArticles.length)];
+        openArticle(pick.slug);
+      }
+    };
+    document.getElementById('btn-save-art').onclick = async () => {
+      const title = document.getElementById('ed-title').value.trim();
+      const markdown = document.getElementById('ed-md').value;
+      if (!title || !markdown.trim()) return;
+      const slug = currentSlug || title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      const res = await fetch('/api/wiki/article/' + encodeURIComponent(slug) + '/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          category: document.getElementById('ed-cat').value.trim(),
+          summary: document.getElementById('ed-summary').value.trim(),
+          markdown
+        })
+      });
+      const data = await res.json();
+      if (data.slug) openArticle(data.slug);
+    };
+    document.getElementById('wiki-q').oninput = () => { showView('index-view'); loadIndex(); };
+    loadIndex();
+  </script>
+</body>
+</html>

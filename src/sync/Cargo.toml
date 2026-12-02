@@ -1,0 +1,11 @@
+[package]
+name = "pirate-sync"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "1.0"
+pirate-block = { path = "../block" }
+pirate-transport = { path = "../transport" }

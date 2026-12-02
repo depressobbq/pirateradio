@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TreasureStash • Peer-Hosted File Sharing</title>
+  <style>
+    :root { --bg:#0c1118; --panel:#151d28; --border:#273447; --text:#e8eef7; --muted:#8ea0b8; --accent:#10b981; --blue:#3b82f6; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:800; font-size:1.2rem; color:#34d399; }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.88rem; font-weight:600; }
+    .nav a:hover { color:#fff; }
+    main { max-width:1160px; margin:22px auto; padding:0 18px; }
+    .toolbar { display:flex; gap:10px; margin-bottom:18px; flex-wrap:wrap; }
+    input, textarea, select { background:#0c1118; color:#fff; border:1px solid var(--border); border-radius:8px; padding:9px 12px; font:inherit; }
+    .btn { background:var(--accent); color:#042016; border:none; border-radius:8px; padding:9px 16px; font-weight:800; cursor:pointer; text-decoration:none; display:inline-block; }
+    .btn.secondary { background:#1e293b; color:#e8eef7; border:1px solid var(--border); font-weight:600; }
+    .btn.blue { background:var(--blue); color:#fff; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:14px; }
+    .file-row { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:14px; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .file-row:last-child { border-bottom:none; }
+    .badge { display:inline-block; font-size:0.75rem; padding:2px 8px; border-radius:12px; background:#1e293b; color:var(--muted); border:1px solid var(--border); font-weight:600; }
+    .badge.seed { color:#34d399; border-color:#065f46; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.75); display:flex; align-items:center; justify-content:center; z-index:50; }
+    .hidden { display:none !important; }
+    .modal { width:min(540px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">📦 TreasureStash <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P File Sharing & Seeding</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.85rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/cove">The Cove</a>
+      <a href="/apps/forge">PirateForge</a>
+      <a href="/apps/tube">PirateTube</a>
+      <a href="/apps/wiki">PiratePedia</a>
+      <a href="/apps/sound">SoundWave</a>
+      <a href="/apps/paste">DeadDrop</a>
+    </div>
+  </header>
+  <main>
+    <div class="toolbar">
+      <input id="stash-q" placeholder="Search files, filenames, tags, uploaders..." style="flex:1;min-width:220px;" />
+      <select id="stash-cat">
+        <option value="all">All Categories</option>
+        <option value="Software">Software</option>
+        <option value="Games">Games / ROMs</option>
+        <option value="Documents">Documents & Books</option>
+        <option value="Media">Media & Audio</option>
+        <option value="Datasets">Datasets & Archives</option>
+        <option value="General">General</option>
+      </select>
+      <button class="btn" id="btn-open-up">⬆ Share File to Swarm</button>
+    </div>
+    <div class="card" id="files-box" style="padding:0;">Scanning vault & swarm...</div>
+  </main>
+
+  <div id="modal-up" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Upload & Seed File on P2P Vault</h3>
+      <input id="up-title" placeholder="Title (defaults to filename)" />
+      <textarea id="up-desc" rows="3" placeholder="Description / release notes"></textarea>
+      <div style="display:flex;gap:8px;">
+        <select id="up-cat" style="flex:1;">
+          <option>Software</option>
+          <option>Games</option>
+          <option>Documents</option>
+          <option>Media</option>
+          <option>Datasets</option>
+          <option>General</option>
+        </select>
+        <input id="up-tags" placeholder="Tags (comma-separated)" style="flex:1;" />
+      </div>
+      <input type="file" id="up-file" />
+      <div id="up-status" style="font-size:0.85rem;color:var(--muted);"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="document.getElementById('modal-up').classList.add('hidden')">Cancel</button>
+        <button class="btn" id="btn-do-up">Hash & Broadcast</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    const fmtSize = b => b < 1024 ? b + ' B' : b < 1048576 ? (b/1024).toFixed(1) + ' KB' : (b/1048576).toFixed(2) + ' MB';
+
+    async function loadFiles() {
+      const q = document.getElementById('stash-q').value.trim();
+      const cat = document.getElementById('stash-cat').value;
+      const res = await fetch(`/api/stash/files?q=${encodeURIComponent(q)}&category=${encodeURIComponent(cat)}`);
+      const data = await res.json();
+      const box = document.getElementById('files-box');
+      if (!data.files || data.files.length === 0) {
+        box.innerHTML = '<div style="padding:24px;color:var(--muted);">No shared files yet. Click <strong>⬆ Share File to Swarm</strong> to seed the first file!</div>';
+        return;
+      }
+      box.innerHTML = data.files.map(f => `
+        <div class="file-row">
+          <div style="flex:1;min-width:240px;">
+            <div style="font-weight:700;font-size:1.05rem;">${esc(f.title)}</div>
+            <div style="color:var(--muted);font-size:0.84rem;margin:3px 0;">
+              <code>${esc(f.filename)}</code> • ${fmtSize(f.size_bytes)} • by @${esc(f.author_handle)} • CID <code>${esc(f.file_cid.slice(0,12))}...</code>
+            </div>
+            <div style="font-size:0.86rem;color:#cbd5e1;">${esc(f.description || '')}</div>
+            <div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">
+              <span class="badge">${esc(f.category)}</span>
+              <span class="badge seed">🌱 ${f.seeders} seeder(s)</span>
+              ${f.cached_locally ? '<span class="badge seed">✓ Cached Locally</span>' : '<span class="badge">☁ Fetch On Demand</span>'}
+              ${(f.tags || []).map(t => `<span class="badge">#${esc(t)}</span>`).join('')}
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button class="btn secondary" onclick="seedFile('${esc(f.id)}')">🌱 Pin & Seed</button>
+            <a class="btn blue" href="${esc(f.download_url)}">⬇ Download</a>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function seedFile(id) {
+      const res = await fetch(`/api/stash/item/${encodeURIComponent(id)}/seed`, { method: 'POST' });
+      const data = await res.json();
+      if (data.success) loadFiles();
+      else alert(data.error || 'Failed to pull & pin block');
+    }
+
+    document.getElementById('btn-open-up').onclick = () => document.getElementById('modal-up').classList.remove('hidden');
+    document.getElementById('btn-do-up').onclick = async () => {
+      const file = document.getElementById('up-file').files[0];
+      const st = document.getElementById('up-status');
+      if (!file) { st.textContent = 'Choose a file first.'; return; }
+      const fd = new FormData();
+      fd.append('title', document.getElementById('up-title').value.trim());
+      fd.append('description', document.getElementById('up-desc').value.trim());
+      fd.append('category', document.getElementById('up-cat').value);
+      fd.append('tags', document.getElementById('up-tags').value.trim());
+      fd.append('file', file);
+      st.textContent = 'Computing BLAKE3 hash & announcing to swarm...';
+      const res = await fetch('/api/stash/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      if (data.success) {
+        document.getElementById('modal-up').classList.add('hidden');
+        document.getElementById('up-title').value = '';
+        document.getElementById('up-desc').value = '';
+        st.textContent = '';
+        loadFiles();
+      } else {
+        st.textContent = data.error || 'Upload failed';
+      }
+    };
+    document.getElementById('stash-q').oninput = loadFiles;
+    document.getElementById('stash-cat').onchange = loadFiles;
+    loadFiles();
+  </script>
+</body>
+</html>

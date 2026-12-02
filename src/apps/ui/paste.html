@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeadDrop — P2P Code &amp; Text Snippets</title>
+<style>
+:root {
+  --bg: #0c0f14;
+  --panel: #141923;
+  --panel2: #1b2230;
+  --border: #2a3344;
+  --text: #e6edf3;
+  --muted: #8b949e;
+  --accent: #38bdf8;
+  --accent2: #22c55e;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  min-height: 100vh;
+}
+header {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 800;
+  font-size: 1.15rem;
+  color: var(--text);
+  text-decoration: none;
+}
+.brand span.badge {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  font-size: 0.7rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+nav a {
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.84rem;
+  padding: 5px 10px;
+  border-radius: 6px;
+}
+nav a:hover { background: var(--panel2); color: var(--text); }
+.ident { font-size: 0.78rem; color: var(--muted); }
+.ident strong { color: var(--accent); }
+
+.layout {
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 22px;
+  display: grid;
+  grid-template-columns: 360px 1fr;
+  gap: 20px;
+}
+@media (max-width: 920px) {
+  .layout { grid-template-columns: 1fr; }
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+}
+h2 { font-size: 1rem; margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+input, select, textarea {
+  width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  font-size: 0.88rem;
+  font-family: inherit;
+}
+textarea.code-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  min-height: 300px;
+  resize: vertical;
+  tab-size: 4;
+}
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.row-3 { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+@media (max-width: 680px) { .row, .row-3 { grid-template-columns: 1fr; } }
+
+button, .btn {
+  background: var(--accent);
+  color: #06131c;
+  border: none;
+  border-radius: 8px;
+  padding: 9px 15px;
+  font-weight: 700;
+  font-size: 0.85rem;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+button:hover, .btn:hover { filter: brightness(1.08); }
+button.secondary, .btn.secondary {
+  background: var(--panel2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--muted);
+  margin: 10px 0 14px;
+}
+.checkbox-row input { width: auto; }
+
+.paste-item {
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  border-radius: 9px;
+  padding: 11px 12px;
+  margin-bottom: 10px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+.paste-item:hover, .paste-item.active { border-color: var(--accent); }
+.paste-title { font-weight: 700; font-size: 0.92rem; margin-bottom: 4px; color: var(--text); }
+.paste-meta { font-size: 0.75rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.lang-pill {
+  background: rgba(56, 189, 248, 0.15);
+  color: var(--accent);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.7rem;
+}
+.preview-snip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  color: #a9b7c6;
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 6px 8px;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: 76px;
+}
+
+.code-viewer-wrap {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: auto;
+  max-height: 62vh;
+  margin-top: 12px;
+}
+.code-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.83rem;
+  line-height: 1.5;
+}
+.code-table td.ln {
+  user-select: none;
+  text-align: right;
+  padding: 0 12px;
+  color: #566376;
+  border-right: 1px solid var(--border);
+  width: 1%;
+  white-space: nowrap;
+}
+.code-table td.code {
+  padding: 0 14px;
+  white-space: pre;
+  color: #e6edf3;
+}
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.status-bar {
+  margin-top: 10px;
+  font-size: 0.82rem;
+  color: var(--accent2);
+  min-height: 1.2em;
+}
+.status-bar.err { color: var(--danger); }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="/apps/paste">📋 DeadDrop <span class="badge">P2P Snippets</span></a>
+  <nav>
+    <a href="/portal">Portal</a>
+    <a href="/spaces">Spaces</a>
+    <a href="/apps/forge">Forge</a>
+    <a href="/apps/stash">Stash</a>
+    <a href="/apps/cove">Cove</a>
+    <a href="/apps/wiki">Wiki</a>
+    <a href="/apps/sound">Sound</a>
+  </nav>
+  <div class="ident">Signed in as <strong>__PIRATE_HANDLE__</strong> · <span style="opacity:.7">__PIRATE_NODE_ID__</span></div>
+</header>
+
+<div class="layout">
+  <aside class="card">
+    <h2>
+      <span>Public Drops</span>
+      <button class="secondary" style="padding:4px 9px;font-size:0.75rem" onclick="showComposer()">+ New Drop</button>
+    </h2>
+    <div class="row" style="margin-bottom:10px">
+      <input id="qInput" placeholder="Search drops..." oninput="loadList()">
+      <select id="langFilter" onchange="loadList()">
+        <option value="all">All Languages</option>
+      </select>
+    </div>
+    <div id="pasteList" style="max-height:70vh;overflow-y:auto"></div>
+  </aside>
+
+  <main>
+    <!-- Composer Panel -->
+    <section id="composerCard" class="card">
+      <h2>Create Signed DeadDrop</h2>
+      <div class="row-3">
+        <input id="titleInput" placeholder="Title (e.g. nginx.conf, crash.log, quick script)">
+        <select id="langInput">
+          <option value="text">Plain Text</option>
+          <option value="rust">Rust</option>
+          <option value="javascript">JavaScript</option>
+          <option value="typescript">TypeScript</option>
+          <option value="python">Python</option>
+          <option value="bash">Bash / Shell</option>
+          <option value="json">JSON</option>
+          <option value="toml">TOML</option>
+          <option value="yaml">YAML</option>
+          <option value="html">HTML</option>
+          <option value="css">CSS</option>
+          <option value="sql">SQL</option>
+          <option value="markdown">Markdown</option>
+          <option value="c">C / C++</option>
+          <option value="go">Go</option>
+          <option value="diff">Diff / Patch</option>
+        </select>
+        <select id="ttlInput">
+          <option value="0">Never Expires</option>
+          <option value="3600">Expire in 1 Hour</option>
+          <option value="86400">Expire in 24 Hours</option>
+          <option value="604800">Expire in 7 Days</option>
+          <option value="2592000">Expire in 30 Days</option>
+        </select>
+      </div>
+      <textarea id="contentInput" class="code-input" placeholder="Paste code, logs, configs, or notes here..."></textarea>
+      <label class="checkbox-row">
+        <input type="checkbox" id="unlistedInput">
+        <span>Unlisted (hidden from public feed; readable only with the exact DeadDrop ID / link)</span>
+      </label>
+      <div class="toolbar">
+        <button onclick="publishPaste()">🚀 Sign &amp; Broadcast Drop</button>
+        <button class="secondary" onclick="clearComposer()">Clear</button>
+      </div>
+      <div id="composeStatus" class="status-bar"></div>
+    </section>
+
+    <!-- Viewer Panel -->
+    <section id="viewerCard" class="card hidden">
+      <h2 id="viewTitle">Paste Title</h2>
+      <div id="viewMeta" class="paste-meta"></div>
+      <div class="toolbar">
+        <button onclick="copyContent()">📋 Copy Text</button>
+        <button class="secondary" onclick="copyShareUrl()">🔗 Copy Share Link</button>
+        <a id="rawLink" class="btn secondary" href="#" target="_blank">📄 Raw (curl)</a>
+        <button class="secondary" onclick="forkPaste()">🍴 Fork into Editor</button>
+        <button class="secondary" onclick="showComposer()">+ New Drop</button>
+      </div>
+      <div class="code-viewer-wrap">
+        <table class="code-table"><tbody id="codeBody"></tbody></table>
+      </div>
+      <div id="viewStatus" class="status-bar"></div>
+    </section>
+  </main>
+</div>
+
+<script>
+let activePaste = null;
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+function fmtBytes(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function fmtTime(ts) {
+  if (!ts) return '';
+  return new Date(ts * 1000).toLocaleString();
+}
+
+function showComposer() {
+  activePaste = null;
+  document.getElementById('composerCard').classList.remove('hidden');
+  document.getElementById('viewerCard').classList.add('hidden');
+  history.replaceState(null, '', '/apps/paste');
+  highlightActive();
+}
+
+function clearComposer() {
+  document.getElementById('titleInput').value = '';
+  document.getElementById('contentInput').value = '';
+  document.getElementById('unlistedInput').checked = false;
+  document.getElementById('ttlInput').value = '0';
+  document.getElementById('composeStatus').textContent = '';
+}
+
+function highlightActive() {
+  document.querySelectorAll('.paste-item').forEach(el => {
+    el.classList.toggle('active', activePaste && el.dataset.id === activePaste.id);
+  });
+}
+
+async function loadList() {
+  const q = encodeURIComponent(document.getElementById('qInput').value.trim());
+  const lang = encodeURIComponent(document.getElementById('langFilter').value);
+  const res = await fetch(`/api/paste/list?q=${q}&lang=${lang}`);
+  const data = await res.json();
+
+  const langSel = document.getElementById('langFilter');
+  const prevLang = langSel.value;
+  const opts = ['<option value="all">All Languages</option>'];
+  for (const l of (data.languages || [])) {
+    opts.push(`<option value="${esc(l)}"${l === prevLang ? ' selected' : ''}>${esc(l)}</option>`);
+  }
+  langSel.innerHTML = opts.join('');
+
+  const list = document.getElementById('pasteList');
+  if (!data.pastes || data.pastes.length === 0) {
+    list.innerHTML = '<div style="color:var(--muted);font-size:0.85rem;padding:12px 4px">No public drops yet. Create one on the right!</div>';
+    return;
+  }
+  list.innerHTML = data.pastes.map(p => `
+    <div class="paste-item${activePaste && activePaste.id === p.id ? ' active' : ''}" data-id="${esc(p.id)}" onclick="openPaste('${esc(p.id)}')">
+      <div class="paste-title">${esc(p.title)}</div>
+      <div class="paste-meta">
+        <span class="lang-pill">${esc(p.language)}</span>
+        <span>by ${esc(p.author_handle)}</span>
+        <span>${p.line_count} lines · ${fmtBytes(p.size_bytes)}</span>
+      </div>
+      <div class="preview-snip">${esc(p.preview)}</div>
+    </div>
+  `).join('');
+}
+
+async function openPaste(id) {
+  const res = await fetch(`/api/paste/${encodeURIComponent(id)}`);
+  const data = await res.json();
+  if (!res.ok) {
+    alert(data.error || 'Could not load paste');
+    return;
+  }
+  activePaste = data;
+  document.getElementById('composerCard').classList.add('hidden');
+  document.getElementById('viewerCard').classList.remove('hidden');
+  document.getElementById('viewTitle').textContent = data.title;
+  const expText = data.expires_at ? ` · expires ${fmtTime(data.expires_at)}` : ' · permanent';
+  const unlBadge = data.unlisted ? '<span class="lang-pill" style="background:rgba(245,158,11,0.18);color:var(--warn)">unlisted</span>' : '';
+  document.getElementById('viewMeta').innerHTML = `
+    <span class="lang-pill">${esc(data.language)}</span>
+    ${unlBadge}
+    <span>Signed by <strong>${esc(data.author_handle)}</strong></span>
+    <span>${fmtTime(data.timestamp)}</span>
+    <span>${data.line_count} lines · ${fmtBytes(data.size_bytes)}${esc(expText)}</span>
+  `;
+  document.getElementById('rawLink').href = data.raw_url;
+  const lines = data.content.split(/\r?\n/);
+  document.getElementById('codeBody').innerHTML = lines.map((line, idx) =>
+    `<tr><td class="ln">${idx + 1}</td><td class="code">${esc(line)}</td></tr>`
+  ).join('');
+  document.getElementById('viewStatus').textContent = '';
+  history.replaceState(null, '', `/apps/paste?id=${encodeURIComponent(data.id)}`);
+  highlightActive();
+}
+
+async function publishPaste() {
+  const st = document.getElementById('composeStatus');
+  st.className = 'status-bar';
+  const content = document.getElementById('contentInput').value;
+  if (!content.trim()) {
+    st.className = 'status-bar err';
+    st.textContent = 'Paste content cannot be empty.';
+    return;
+  }
+  const ttlVal = parseInt(document.getElementById('ttlInput').value, 10) || 0;
+  st.textContent = 'Signing & broadcasting to swarm...';
+  const res = await fetch('/api/paste/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title: document.getElementById('titleInput').value.trim(),
+      language: document.getElementById('langInput').value,
+      content,
+      unlisted: document.getElementById('unlistedInput').checked,
+      ttl_secs: ttlVal > 0 ? ttlVal : null
+    })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    st.className = 'status-bar err';
+    st.textContent = data.error || 'Failed to publish drop.';
+    return;
+  }
+  clearComposer();
+  await loadList();
+  await openPaste(data.id);
+}
+
+function copyContent() {
+  if (!activePaste) return;
+  navigator.clipboard.writeText(activePaste.content);
+  document.getElementById('viewStatus').textContent = 'Copied full drop content to clipboard.';
+}
+
+function copyShareUrl() {
+  if (!activePaste) return;
+  const url = `${window.location.origin}/apps/paste?id=${encodeURIComponent(activePaste.id)}`;
+  navigator.clipboard.writeText(url);
+  document.getElementById('viewStatus').textContent = `Copied share link: ${url}`;
+}
+
+function forkPaste() {
+  if (!activePaste) return;
+  const p = activePaste;
+  showComposer();
+  document.getElementById('titleInput').value = p.title + ' (fork)';
+  document.getElementById('langInput').value = p.language || 'text';
+  document.getElementById('contentInput').value = p.content;
+}
+
+(async function init() {
+  await loadList();
+  const params = new URLSearchParams(window.location.search);
+  const id = params.get('id');
+  if (id) openPaste(id);
+})();
+</script>
+</body>
+</html>

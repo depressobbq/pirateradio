@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sovereign Curation • Content Filters &amp; Feed Algorithm</title>
+  <style>
+    :root { --bg:#0d1117; --panel:#161b22; --panel2:#1f2630; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#38bdf8; --teal:#14b8a6; --amber:#f59e0b; --danger:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:800; font-size:1.18rem; color:#fff; display:flex; align-items:center; gap:8px; }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.88rem; font-weight:600; }
+    .nav a:hover { color:#fff; }
+    main { max-width:1080px; margin:22px auto; padding:0 18px; display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+    @media (max-width:860px) { main { grid-template-columns:1fr; } }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    .full { grid-column:1 / -1; }
+    h2 { margin:0 0 8px; font-size:1.05rem; }
+    p.sub { margin:0 0 14px; font-size:0.84rem; color:var(--muted); line-height:1.45; }
+    label.check { display:flex; align-items:center; gap:10px; padding:8px 10px; background:var(--panel2); border:1px solid var(--border); border-radius:8px; margin-bottom:8px; cursor:pointer; font-size:0.88rem; }
+    input[type="text"], input[type="number"], textarea { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font:inherit; }
+    .slider-row { margin-bottom:12px; }
+    .slider-head { display:flex; justify-content:space-between; font-size:0.86rem; margin-bottom:4px; }
+    input[type="range"] { width:100%; accent-color:var(--accent); }
+    .btn { background:var(--accent); color:#07131c; border:none; border-radius:8px; padding:9px 16px; font-weight:700; cursor:pointer; font-size:0.86rem; }
+    .btn.warn { background:var(--amber); color:#1a1000; }
+    .btn.secondary { background:var(--panel2); color:var(--text); border:1px solid var(--border); }
+    .btn.danger { background:rgba(239,68,68,0.18); color:#fca5a5; border:1px solid rgba(239,68,68,0.45); }
+    .chip { display:inline-flex; align-items:center; gap:6px; background:var(--panel2); border:1px solid var(--border); border-radius:14px; padding:4px 10px; font-size:0.8rem; margin:3px 4px 3px 0; }
+    .status { font-size:0.84rem; color:var(--teal); min-height:1.2em; margin-top:10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🎛️ Sovereign Curation <span style="font-size:0.75rem;color:var(--teal);font-weight:700;">Local Filters &amp; Resettable Algorithm</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.84rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/tube">PirateTube</a>
+      <a href="/apps/live">PirateLive</a>
+      <a href="/apps/cove">The Cove</a>
+      <a href="/apps/sound">SoundWave</a>
+      <a href="/apps/stash">TreasureStash</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="card full" style="background:linear-gradient(90deg, rgba(20,184,166,0.12), rgba(56,189,248,0.08)); border-color:rgba(20,184,166,0.35);">
+      <h2>🛡️ Censorship-Proof by Design: Filter Locally, Never Delete Globally</h2>
+      <p class="sub" style="margin-bottom:0;">
+        No one can erase content from the Pirate Radio swarm — and no one can force you to see what you don't want on your screen.
+        Peers collaboratively sign warning &amp; topic tags (<code>#nsfw</code>, <code>#gore</code>, <code>#spam</code>, <code>#spoiler</code>), while your
+        personal filters, muted creators, and feed algorithm weights stay <strong>100% private in your local SQLite vault</strong> and are never shared.
+      </p>
+    </section>
+
+    <!-- Local Content Filters -->
+    <section class="card">
+      <h2>🔞 Content Warning Filters</h2>
+      <p class="sub">Choose which peer-tagged or creator-tagged categories are hidden from your discovery feeds.</p>
+
+      <label class="check"><input type="checkbox" id="chk-nsfw" /> <span>Hide <strong>#nsfw</strong> (Adult / Explicit) from front pages</span></label>
+      <label class="check" style="margin-left:18px;border-color:rgba(20,184,166,0.35);">
+        <input type="checkbox" id="chk-allow-sub-nsfw" />
+        <span>Allow <strong>#nsfw</strong> from creators I am explicitly <strong>subscribed</strong> to</span>
+      </label>
+      <label class="check"><input type="checkbox" id="chk-gore" /> <span>Hide <strong>#gore</strong> (Graphic / Violence)</span></label>
+      <label class="check"><input type="checkbox" id="chk-spam" /> <span>Hide <strong>#spam</strong> (Spam / Low-Effort)</span></label>
+      <label class="check"><input type="checkbox" id="chk-spoiler" /> <span>Hide <strong>#spoiler</strong> (Spoilers)</span></label>
+
+      <div style="margin-top:12px;">
+        <label style="font-size:0.84rem;color:var(--muted);display:block;margin-bottom:4px;">Peer tag consensus threshold (number of unique peer tag votes to trigger filter):</label>
+        <input type="number" id="inp-threshold" min="1" max="50" value="1" style="width:110px;" />
+      </div>
+
+      <div style="margin-top:12px;">
+        <label style="font-size:0.84rem;color:var(--muted);display:block;margin-bottom:4px;">Muted keywords (comma-separated, local only):</label>
+        <input type="text" id="inp-keywords" placeholder="e.g. crypto-scam, giveaway, spoiler-word" />
+      </div>
+
+      <div style="margin-top:14px;display:flex;gap:8px;">
+        <button class="btn" id="btn-save-filters">💾 Save Filters</button>
+      </div>
+      <div id="filter-msg" class="status"></div>
+    </section>
+
+    <!-- Resettable Local Feed Algorithm -->
+    <section class="card">
+      <h2>✨ Local Feed Delivery Algorithm</h2>
+      <p class="sub">Tune how your local <strong>For You</strong> feed ranks content, or reset your learned weights back to zero with a single click.</p>
+
+      <div class="slider-row">
+        <div class="slider-head"><span>Freshness (Recency)</span><strong id="val-fresh">1.0</strong></div>
+        <input type="range" id="sl-fresh" min="0" max="5" step="0.1" value="1.0" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>Swarm Engagement (Likes, Views, Comments)</span><strong id="val-eng">1.0</strong></div>
+        <input type="range" id="sl-eng" min="0" max="5" step="0.1" value="1.0" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>Personal Interest Affinity (Learned Locally)</span><strong id="val-int">1.0</strong></div>
+        <input type="range" id="sl-int" min="0" max="5" step="0.1" value="1.0" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>Subscribed Creator Boost</span><strong id="val-sub">2.5</strong></div>
+        <input type="range" id="sl-sub" min="0" max="10" step="0.5" value="2.5" />
+      </div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+        <button class="btn" id="btn-save-sliders">💾 Save Algorithm Weights</button>
+        <button class="btn warn" id="btn-reset-weights">♻️ Reset Algorithm Weights</button>
+      </div>
+      <div id="algo-msg" class="status"></div>
+
+      <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:12px;">
+        <div style="font-size:0.84rem;font-weight:700;margin-bottom:6px;">Learned Local Interests (<span id="int-count">0</span> interactions)</div>
+        <div id="learned-box" style="font-size:0.82rem;color:var(--muted);">Neutral — no learned bias yet.</div>
+      </div>
+    </section>
+
+    <!-- Locally Blocked Users (Pre-emptive + Ingest + Purge) -->
+    <section class="card full">
+      <h2>🚫 Blocked Users (Per-User Block List)</h2>
+      <p class="sub">
+        Block any user by <code>@handle</code> or 64-character Ed25519 pubkey — even <strong>before</strong> you ever encounter their content.
+        Incoming posts, videos, streams, files, chat messages, and DMs from blocked users are <strong>dropped at network ingest</strong> (never written to your disk or shown in any app).
+      </p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <input type="text" id="inp-block-target" placeholder="@handle or 64-char Ed25519 pubkey" style="flex:1;min-width:240px;" />
+        <label style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:6px;">
+          <input type="checkbox" id="chk-purge-local" checked />
+          <span>Purge existing local cache</span>
+        </label>
+        <button class="btn danger" id="btn-block-user">🚫 Block User</button>
+      </div>
+      <div id="block-msg" class="status" style="margin-top:0;margin-bottom:10px;"></div>
+      <div id="muted-list" style="color:var(--muted);font-size:0.86rem;">No blocked users.</div>
+    </section>
+  </main>
+
+  <script>
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+
+    function bindSlider(id, valId) {
+      const el = document.getElementById(id);
+      const out = document.getElementById(valId);
+      el.oninput = () => out.textContent = Number(el.value).toFixed(1);
+    }
+    bindSlider('sl-fresh', 'val-fresh');
+    bindSlider('sl-eng', 'val-eng');
+    bindSlider('sl-int', 'val-int');
+    bindSlider('sl-sub', 'val-sub');
+
+    async function loadPrefs() {
+      const res = await fetch('/api/curation/prefs');
+      const p = await res.json();
+      const hide = new Set(p.hide_tags || []);
+      document.getElementById('chk-nsfw').checked = hide.has('nsfw');
+      document.getElementById('chk-gore').checked = hide.has('gore');
+      document.getElementById('chk-spam').checked = hide.has('spam');
+      document.getElementById('chk-spoiler').checked = hide.has('spoiler');
+      document.getElementById('chk-allow-sub-nsfw').checked = !!p.allow_nsfw_from_subscribed;
+      document.getElementById('inp-threshold').value = p.tag_threshold || 1;
+      document.getElementById('inp-keywords').value = (p.muted_keywords || []).join(', ');
+
+      const sl = p.sliders || {};
+      const setSl = (id, vid, v) => {
+        document.getElementById(id).value = v;
+        document.getElementById(vid).textContent = Number(v).toFixed(1);
+      };
+      setSl('sl-fresh', 'val-fresh', sl.freshness ?? 1.0);
+      setSl('sl-eng', 'val-eng', sl.engagement ?? 1.0);
+      setSl('sl-int', 'val-int', sl.interest ?? 1.0);
+      setSl('sl-sub', 'val-sub', sl.subscription_boost ?? 2.5);
+
+      document.getElementById('int-count').textContent = p.interaction_count || 0;
+      const cats = Object.entries(p.category_weights || {}).sort((a,b) => b[1]-a[1]).slice(0, 8);
+      const tags = Object.entries(p.tag_weights || {}).sort((a,b) => b[1]-a[1]).slice(0, 8);
+      if (cats.length === 0 && tags.length === 0) {
+        document.getElementById('learned-box').innerHTML = 'Neutral — no learned bias yet.';
+      } else {
+        document.getElementById('learned-box').innerHTML =
+          cats.map(([k, v]) => `<span class="chip">📂 ${esc(k)}: <strong>+${v.toFixed(1)}</strong></span>`).join('') +
+          tags.map(([k, v]) => `<span class="chip">#${esc(k)}: <strong>+${v.toFixed(1)}</strong></span>`).join('');
+      }
+
+      const muted = Object.entries(p.muted_pubkeys || {});
+      const blockedHandles = p.blocked_handles || [];
+      const mBox = document.getElementById('muted-list');
+      if (muted.length === 0 && blockedHandles.length === 0) {
+        mBox.innerHTML = '<span style="color:var(--muted);">No locally blocked users.</span>';
+      } else {
+        const pkChips = muted.map(([pk, handle]) => `
+          <span class="chip">
+            🚫 <strong>@${esc(handle)}</strong>
+            <span style="color:var(--muted);font-size:0.74rem;">(${esc(pk.slice(0,10))}...)</span>
+            <button class="btn secondary" style="padding:2px 8px;font-size:0.74rem;" onclick="unblockPeer('${esc(pk)}', '${esc(handle)}')">Unblock</button>
+          </span>
+        `).join('');
+        const knownHandles = new Set(muted.map(([, h]) => String(h || '').toLowerCase()));
+        const handleOnlyChips = blockedHandles
+          .filter(h => !knownHandles.has(String(h || '').toLowerCase()))
+          .map(h => `
+            <span class="chip">
+              🚫 <strong>@${esc(h)}</strong>
+              <span style="color:var(--muted);font-size:0.74rem;">(pre-emptive handle block)</span>
+              <button class="btn secondary" style="padding:2px 8px;font-size:0.74rem;" onclick="unblockPeer('', '${esc(h)}')">Unblock</button>
+            </span>
+          `).join('');
+        mBox.innerHTML = pkChips + handleOnlyChips;
+      }
+    }
+
+    async function unblockPeer(pk, handle) {
+      await fetch('/api/curation/block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pubkey: pk || '', handle: handle || '', blocked: false })
+      });
+      document.getElementById('block-msg').textContent = '✅ User unblocked.';
+      loadPrefs();
+    }
+
+    document.getElementById('btn-block-user').onclick = async () => {
+      const raw = document.getElementById('inp-block-target').value.trim();
+      const msg = document.getElementById('block-msg');
+      if (!raw) {
+        msg.textContent = 'Enter a @handle or 64-char Ed25519 pubkey to block.';
+        return;
+      }
+      const isHex64 = /^[0-9a-fA-F]{64}$/.test(raw);
+      const res = await fetch('/api/curation/block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pubkey: isHex64 ? raw : '',
+          handle: isHex64 ? '' : raw,
+          blocked: true,
+          purge_local: document.getElementById('chk-purge-local').checked
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        document.getElementById('inp-block-target').value = '';
+        msg.textContent = `🚫 Blocked ${raw} locally (purged ${data.purged_records || 0} cached local records).`;
+        loadPrefs();
+      } else {
+        msg.textContent = data.error || 'Block failed';
+      }
+    };
+
+    document.getElementById('btn-save-filters').onclick = async () => {
+      const hide_tags = [];
+      if (document.getElementById('chk-nsfw').checked) hide_tags.push('nsfw');
+      if (document.getElementById('chk-gore').checked) hide_tags.push('gore');
+      if (document.getElementById('chk-spam').checked) hide_tags.push('spam');
+      if (document.getElementById('chk-spoiler').checked) hide_tags.push('spoiler');
+      const muted_keywords = document.getElementById('inp-keywords').value
+        .split(',').map(s => s.trim()).filter(Boolean);
+      const tag_threshold = parseInt(document.getElementById('inp-threshold').value, 10) || 1;
+      await fetch('/api/curation/prefs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hide_tags,
+          allow_nsfw_from_subscribed: document.getElementById('chk-allow-sub-nsfw').checked,
+          tag_threshold,
+          muted_keywords
+        })
+      });
+      document.getElementById('filter-msg').textContent = '✅ Local content filters saved!';
+      loadPrefs();
+    };
+
+    document.getElementById('btn-save-sliders').onclick = async () => {
+      await fetch('/api/curation/prefs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sliders: {
+            freshness: parseFloat(document.getElementById('sl-fresh').value),
+            engagement: parseFloat(document.getElementById('sl-eng').value),
+            interest: parseFloat(document.getElementById('sl-int').value),
+            subscription_boost: parseFloat(document.getElementById('sl-sub').value)
+          }
+        })
+      });
+      document.getElementById('algo-msg').textContent = '✅ Algorithm sliders saved!';
+      loadPrefs();
+    };
+
+    document.getElementById('btn-reset-weights').onclick = async () => {
+      await fetch('/api/curation/algo/reset', { method: 'POST' });
+      document.getElementById('algo-msg').textContent = '♻️ All learned weights & sliders reset to neutral defaults!';
+      loadPrefs();
+    };
+
+    loadPrefs();
+  </script>
+</body>
+</html>

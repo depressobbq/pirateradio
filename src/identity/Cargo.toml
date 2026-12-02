@@ -1,0 +1,12 @@
+[package]
+name = "pirate-identity"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+ed25519-dalek = "2.1"
+bip39 = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.10"
+rand = "0.8"

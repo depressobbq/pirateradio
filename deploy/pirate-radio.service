@@ -1,0 +1,28 @@
+# Pirate Radio — Systemd Service Template for 24/7 Anonymous Public Relays
+#
+# Install on a Linux VPS:
+#   sudo cp target/release/pirate-radio /usr/local/bin/pirate-radio
+#   sudo mkdir -p /var/lib/pirate-radio
+#   sudo cp deploy/pirate-radio.service /etc/systemd/system/pirate-radio.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now pirate-radio
+#
+# Add `--public-gateway` to ExecStart ONLY if you also want to serve the read-only
+# public HTTP portal on port 8080 from this anonymous relay.
+
+[Unit]
+Description=Pirate Radio Anonymous Public P2P Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/pirate-radio
+ExecStart=/usr/local/bin/pirate-radio --public --anonymous --db /var/lib/pirate-radio/pirate_node_vault.db
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pirate-radio
+
+[Install]
+WantedBy=multi-user.target

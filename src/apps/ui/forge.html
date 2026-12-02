@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PirateForge • Peer-Hosted Code Forge</title>
+  <style>
+    :root { --bg:#0d1117; --panel:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#2f81f7; --green:#238636; --purple:#8957e5; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:1.15rem; }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.9rem; font-weight:600; }
+    .nav a:hover { color:var(--text); }
+    main { max-width:1120px; margin:24px auto; padding:0 18px; }
+    .toolbar { display:flex; gap:10px; margin-bottom:18px; flex-wrap:wrap; }
+    input, textarea, select { background:#0d1117; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:9px 12px; font:inherit; }
+    .btn { background:var(--green); color:#fff; border:none; border-radius:6px; padding:9px 16px; font-weight:600; cursor:pointer; }
+    .btn.secondary { background:#21262d; border:1px solid var(--border); color:var(--text); }
+    .btn.blue { background:var(--accent); }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:16px; margin-bottom:14px; }
+    .repo-item { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:14px; border-bottom:1px solid var(--border); cursor:pointer; }
+    .repo-item:last-child { border-bottom:none; }
+    .repo-item:hover { background:#1c2128; }
+    .tabs { display:flex; gap:8px; border-bottom:1px solid var(--border); margin-bottom:16px; padding-bottom:8px; }
+    .tab { padding:6px 14px; border-radius:6px; cursor:pointer; color:var(--muted); font-weight:600; }
+    .tab.active { background:#21262d; color:var(--text); }
+    .file-row { display:flex; justify-content:space-between; padding:8px 12px; border-bottom:1px solid var(--border); cursor:pointer; font-family:monospace; }
+    .file-row:hover { background:#1c2128; }
+    pre { background:#010409; border:1px solid var(--border); border-radius:6px; padding:14px; overflow:auto; font-size:0.88rem; line-height:1.5; }
+    .badge { display:inline-block; font-size:0.75rem; padding:2px 8px; border-radius:12px; font-weight:600; background:#21262d; border:1px solid var(--border); color:var(--muted); }
+    .badge.open { color:#3fb950; border-color:#238636; }
+    .badge.closed { color:#a371f7; border-color:#8957e5; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,0.7); display:flex; align-items:center; justify-content:center; z-index:50; }
+    .hidden { display:none !important; }
+    .modal { width:min(560px, 94vw); background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:20px; display:flex; flex-direction:column; gap:10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🐙 PirateForge <span class="badge">P2P Source Forge</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.85rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Swarm Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/tube">PirateTube</a>
+      <a href="/apps/live">PirateLive</a>
+      <a href="/apps/tomatoes">Rotten Barnacles</a>
+    </div>
+  </header>
+  <main>
+    <div id="list-view">
+      <div class="toolbar">
+        <input id="repo-search" placeholder="Search peer-hosted repositories..." style="flex:1;min-width:220px;" />
+        <button class="btn" id="btn-open-new-repo">+ New Repository</button>
+      </div>
+      <div class="card" id="repo-list" style="padding:0;">Loading repositories...</div>
+    </div>
+
+    <div id="detail-view" class="hidden">
+      <div class="toolbar" style="align-items:center;">
+        <button class="btn secondary" id="btn-back">← All Repos</button>
+        <h2 id="detail-title" style="margin:0;flex:1;"></h2>
+        <button class="btn secondary" id="btn-star">⭐ Star (<span id="detail-stars">0</span>)</button>
+      </div>
+      <p id="detail-desc" style="color:var(--muted);margin-top:0;"></p>
+      <div class="tabs">
+        <div class="tab active" data-tab="code">Code</div>
+        <div class="tab" data-tab="commits">Commits</div>
+        <div class="tab" data-tab="issues">Issues</div>
+      </div>
+
+      <div id="tab-code">
+        <div class="toolbar">
+          <button class="btn blue" id="btn-open-commit">+ Add / Edit File & Commit</button>
+        </div>
+        <div class="card" id="file-tree" style="padding:0;"></div>
+        <div class="card hidden" id="file-viewer-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong id="viewer-path" style="font-family:monospace;"></strong>
+            <button class="btn secondary" id="btn-edit-current">Edit File</button>
+          </div>
+          <pre id="viewer-content"></pre>
+        </div>
+      </div>
+
+      <div id="tab-commits" class="hidden"></div>
+
+      <div id="tab-issues" class="hidden">
+        <div class="card">
+          <h3 style="margin-top:0;">Open New Issue</h3>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <input id="issue-title" placeholder="Issue title" />
+            <textarea id="issue-body" rows="3" placeholder="Describe the bug or feature..."></textarea>
+            <input id="issue-labels" placeholder="Labels (comma-separated, e.g. bug, enhancement)" />
+            <button class="btn" id="btn-submit-issue" style="align-self:flex-start;">Submit Signed Issue</button>
+          </div>
+        </div>
+        <div id="issues-list"></div>
+      </div>
+    </div>
+  </main>
+
+  <div id="modal-new-repo" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Create Peer-Hosted Repository</h3>
+      <input id="new-repo-name" placeholder="Repository name (e.g. pirate-os)" />
+      <input id="new-repo-desc" placeholder="Short description" />
+      <input id="new-repo-license" value="GPL-3.0-or-later" placeholder="License" />
+      <textarea id="new-repo-readme" rows="4" placeholder="Initial README.md content (optional)"></textarea>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="closeModals()">Cancel</button>
+        <button class="btn" id="btn-create-repo">Create & Broadcast</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-commit" class="modal-bg hidden">
+    <div class="modal">
+      <h3 style="margin:0;">Commit File to Repository</h3>
+      <input id="commit-path" placeholder="File path (e.g. src/main.rs)" />
+      <textarea id="commit-content" rows="10" style="font-family:monospace;" placeholder="File contents..."></textarea>
+      <input id="commit-msg" placeholder="Commit message (e.g. Implement parser)" />
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn secondary" onclick="closeModals()">Cancel</button>
+        <button class="btn" id="btn-commit-submit">Sign & Commit</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentRepoKey = null;
+    let currentFilePath = '';
+    let currentFileText = '';
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    function closeModals() {
+      document.getElementById('modal-new-repo').classList.add('hidden');
+      document.getElementById('modal-commit').classList.add('hidden');
+    }
+
+    async function loadRepos(q = '') {
+      const res = await fetch('/api/forge/repos' + (q ? '?q=' + encodeURIComponent(q) : ''));
+      const data = await res.json();
+      const box = document.getElementById('repo-list');
+      if (!data.repos || data.repos.length === 0) {
+        box.innerHTML = '<div style="padding:24px;color:var(--muted);">No repositories yet. Click <strong>+ New Repository</strong> to publish your first peer-hosted repo!</div>';
+        return;
+      }
+      box.innerHTML = data.repos.map(r => `
+        <div class="repo-item" onclick="openRepo('${esc(r.repo_key)}')">
+          <div>
+            <div style="color:var(--accent);font-weight:700;font-size:1.05rem;">${esc(r.owner_handle)} / ${esc(r.name)}</div>
+            <div style="color:var(--muted);font-size:0.85rem;margin-top:4px;">${esc(r.description || 'No description')}</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="badge">${esc(r.license)}</span>
+            <span class="badge">📝 ${r.commits}</span>
+            <span class="badge">🐛 ${r.issues}</span>
+            <span class="badge">⭐ ${r.stars}</span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function openRepo(repoKey) {
+      currentRepoKey = repoKey;
+      document.getElementById('list-view').classList.add('hidden');
+      document.getElementById('detail-view').classList.remove('hidden');
+      document.getElementById('file-viewer-card').classList.add('hidden');
+      const res = await fetch('/api/forge/repo/' + encodeURIComponent(repoKey));
+      const data = await res.json();
+      document.getElementById('detail-title').textContent = `${data.repo.owner_handle} / ${data.repo.name}`;
+      document.getElementById('detail-desc').textContent = `${data.repo.description || ''} • License: ${data.repo.license}`;
+      document.getElementById('detail-stars').textContent = data.repo.stars;
+
+      document.getElementById('file-tree').innerHTML = (data.files || []).map(f => `
+        <div class="file-row" onclick="viewFile('${esc(f.path)}', '${esc(f.cid)}')">
+          <span>📄 ${esc(f.path)}</span>
+          <span style="color:var(--muted);font-size:0.8rem;">${f.size} B • ${esc(f.cid.slice(0,10))}</span>
+        </div>
+      `).join('') || '<div style="padding:16px;color:var(--muted);">Empty repository.</div>';
+
+      document.getElementById('tab-commits').innerHTML = (data.commits || []).map(c => `
+        <div class="card">
+          <div style="font-weight:700;">${esc(c.message)}</div>
+          <div style="color:var(--muted);font-size:0.82rem;margin-top:4px;">@${esc(c.author_handle)} on <code>${esc(c.branch)}</code> • ${esc(c.id.slice(0,12))} • ${new Date(c.created_at*1000).toLocaleString()}</div>
+        </div>
+      `).join('');
+
+      document.getElementById('issues-list').innerHTML = (data.issues || []).map(i => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>${esc(i.title)}</strong>
+            <span class="badge ${esc(i.status)}">${esc(i.status.toUpperCase())}</span>
+          </div>
+          <div style="color:var(--muted);font-size:0.82rem;margin:4px 0 8px;">Opened by @${esc(i.author_handle)}</div>
+          <div style="white-space:pre-wrap;margin-bottom:10px;">${esc(i.body)}</div>
+          ${(i.comments || []).map(cm => `<div style="border-top:1px solid var(--border);padding:8px 0;font-size:0.86rem;"><strong>@${esc(cm.author_handle)}</strong>: ${esc(cm.body)} ${cm.set_status ? `<span class="badge ${esc(cm.set_status)}">${esc(cm.set_status)}</span>` : ''}</div>`).join('')}
+          <div style="display:flex;gap:8px;margin-top:10px;">
+            <input id="cm-${esc(i.id)}" placeholder="Add comment..." style="flex:1;" />
+            <button class="btn secondary" onclick="commentIssue('${esc(i.id)}', null)">Comment</button>
+            <button class="btn secondary" onclick="commentIssue('${esc(i.id)}', '${i.status === 'open' ? 'closed' : 'open'}')">${i.status === 'open' ? 'Close' : 'Reopen'}</button>
+          </div>
+        </div>
+      `).join('') || '<div class="card" style="color:var(--muted);">No issues yet.</div>';
+
+      const readme = (data.files || []).find(f => f.path.toLowerCase() === 'readme.md');
+      if (readme) viewFile(readme.path, readme.cid);
+    }
+
+    async function viewFile(path, cid) {
+      const res = await fetch('/api/forge/file/' + encodeURIComponent(cid));
+      const text = await res.text();
+      currentFilePath = path;
+      currentFileText = text;
+      document.getElementById('viewer-path').textContent = path;
+      document.getElementById('viewer-content').textContent = text;
+      document.getElementById('file-viewer-card').classList.remove('hidden');
+    }
+
+    async function commentIssue(issueId, setStatus) {
+      const inp = document.getElementById('cm-' + issueId);
+      const body = inp ? inp.value.trim() : '';
+      if (!body && !setStatus) return;
+      await fetch(`/api/forge/repo/${encodeURIComponent(currentRepoKey)}/issues/${encodeURIComponent(issueId)}/comment`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body, set_status: setStatus })
+      });
+      openRepo(currentRepoKey);
+    }
+
+    document.querySelectorAll('.tab').forEach(t => {
+      t.onclick = () => {
+        document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
+        t.classList.add('active');
+        ['code','commits','issues'].forEach(k => document.getElementById('tab-' + k).classList.toggle('hidden', t.dataset.tab !== k));
+      };
+    });
+    document.getElementById('btn-back').onclick = () => {
+      document.getElementById('detail-view').classList.add('hidden');
+      document.getElementById('list-view').classList.remove('hidden');
+      loadRepos(document.getElementById('repo-search').value);
+    };
+    document.getElementById('btn-open-new-repo').onclick = () => document.getElementById('modal-new-repo').classList.remove('hidden');
+    document.getElementById('btn-open-commit').onclick = () => {
+      document.getElementById('commit-path').value = '';
+      document.getElementById('commit-content').value = '';
+      document.getElementById('commit-msg').value = '';
+      document.getElementById('modal-commit').classList.remove('hidden');
+    };
+    document.getElementById('btn-edit-current').onclick = () => {
+      document.getElementById('commit-path').value = currentFilePath;
+      document.getElementById('commit-content').value = currentFileText;
+      document.getElementById('commit-msg').value = 'Update ' + currentFilePath;
+      document.getElementById('modal-commit').classList.remove('hidden');
+    };
+    document.getElementById('btn-create-repo').onclick = async () => {
+      const name = document.getElementById('new-repo-name').value.trim();
+      if (!name) return;
+      const res = await fetch('/api/forge/repos/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          description: document.getElementById('new-repo-desc').value.trim(),
+          license: document.getElementById('new-repo-license').value.trim(),
+          readme: document.getElementById('new-repo-readme').value
+        })
+      });
+      const data = await res.json();
+      closeModals();
+      if (data.repo_key) openRepo(data.repo_key);
+      else loadRepos();
+    };
+    document.getElementById('btn-commit-submit').onclick = async () => {
+      const path = document.getElementById('commit-path').value.trim();
+      const content = document.getElementById('commit-content').value;
+      const message = document.getElementById('commit-msg').value.trim();
+      if (!path || !message) return;
+      await fetch(`/api/forge/repo/${encodeURIComponent(currentRepoKey)}/commit`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, files: [{ path, content }] })
+      });
+      closeModals();
+      openRepo(currentRepoKey);
+    };
+    document.getElementById('btn-submit-issue').onclick = async () => {
+      const title = document.getElementById('issue-title').value.trim();
+      if (!title) return;
+      const labels = document.getElementById('issue-labels').value.split(',').map(s => s.trim()).filter(Boolean);
+      await fetch(`/api/forge/repo/${encodeURIComponent(currentRepoKey)}/issues`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, body: document.getElementById('issue-body').value.trim(), labels })
+      });
+      document.getElementById('issue-title').value = '';
+      document.getElementById('issue-body').value = '';
+      openRepo(currentRepoKey);
+    };
+    document.getElementById('btn-star').onclick = async () => {
+      await fetch(`/api/forge/repo/${encodeURIComponent(currentRepoKey)}/star`, { method: 'POST' });
+      openRepo(currentRepoKey);
+    };
+    document.getElementById('repo-search').oninput = e => loadRepos(e.target.value);
+    loadRepos();
+  </script>
+</body>
+</html>

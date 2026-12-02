@@ -1,0 +1,61 @@
+[network]
+udp_port = 9999
+tcp_port = 9001
+enable_multicast = true
+# Optional: Set this node as a public mesh relay / rendezvous node
+# is_public = false
+# public_addr = "203.0.113.50:9001"
+
+[seeds]
+# Add one or more seed peers (IP:PORT, DNS hostname:PORT, or pirate://...) so new nodes
+# automatically connect to your network on first launch.
+# Example: bootstrap_nodes = ["seed.mycrew.org:9001", "203.0.113.50:9001"]
+bootstrap_nodes = []
+
+[storage]
+vault_db_path = "pirate_node_vault.db"
+max_cache_mb = 1024
+
+[gateway]
+bind_address = "127.0.0.1"
+http_port = 8080
+
+[webrtc]
+stun_servers = ["stun.l.google.com:19302"]
+
+[sneakernet]
+auto_export_pinned_sites = false
+scan_interval_secs = 5
+
+[bridge]
+enabled = true
+
+# ========================================================================= #
+# PIRATE LAN BRIDGE BOOTSTRAPPING (Headless / Dedicated Game Server Hosting) #
+# ========================================================================= #
+# Automatically expose services or establish client/relay tunnels on boot   #
+# without needing the web UI or browser open.                                #
+# ========================================================================= #
+
+# --- HOST SIDE: Expose local game servers or services to PNS peers ---
+# [[bridge.services]]
+# name = "Dedicated Co-op Game Server"
+# local_port = 25565
+# allowed_handles = ["*"]  # Use ["*"] for public, or ["alice", "bob"] for friends only
+
+# --- CLIENT SIDE: Tunnel local port to a friend's hosted service ---
+# [[bridge.tunnels]]
+# name = "LAN Game Bridge to Alice"
+# bind_address = "127.0.0.1"
+# local_listen_port = 25565
+# target_handle = "alice"
+# target_port = 25565
+
+# --- PUBLIC RELAY: Bind 0.0.0.0 on a VPS to relay a friend's game ---
+# Regular game clients without Pirate Radio can connect to this VPS's public IP
+# [[bridge.tunnels]]
+# name = "Public Game Relay for Alice"
+# bind_address = "0.0.0.0"
+# local_listen_port = 25565
+# target_handle = "alice"
+# target_port = 25565

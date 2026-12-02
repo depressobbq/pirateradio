@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PirateLive • Peer-Hosted Live Streaming</title>
+  <style>
+    :root { --bg:#0e0e10; --panel:#18181b; --border:#2f2f35; --text:#efeff1; --muted:#adadb8; --purple:#9147ff; --red:#eb0400; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 24px; background:var(--panel); border-bottom:1px solid var(--border); flex-wrap:wrap; }
+    .brand { font-weight:800; font-size:1.2rem; color:#bf94ff; }
+    .nav a { color:var(--muted); text-decoration:none; margin-left:14px; font-size:0.9rem; font-weight:600; }
+    .nav a:hover { color:#fff; }
+    main { max-width:1320px; margin:20px auto; padding:0 18px; }
+    .btn { background:var(--purple); color:#fff; border:none; border-radius:6px; padding:9px 16px; font-weight:700; cursor:pointer; }
+    .btn.danger { background:var(--red); }
+    .btn.secondary { background:#2f2f35; color:#fff; }
+    .btn.subscribed { background:#2f2f35; color:#d8b4fe; border:1px solid var(--purple); }
+    .tabs { display:flex; gap:8px; margin-top:18px; flex-wrap:wrap; align-items:center; }
+    .tab-btn { background:#222228; color:var(--muted); border:1px solid var(--border); border-radius:20px; padding:7px 15px; font-weight:700; cursor:pointer; font-size:0.88rem; }
+    .tab-btn.active { background:var(--purple); color:#fff; border-color:var(--purple); }
+    .sub-strip { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; align-items:center; }
+    .sub-chip { background:#1e1e24; color:#efeff1; border:1px solid var(--border); border-radius:16px; padding:5px 12px; font-size:0.82rem; font-weight:600; display:inline-flex; align-items:center; gap:6px; }
+    input, select { background:#0e0e10; color:#fff; border:1px solid var(--border); border-radius:6px; padding:9px 12px; font:inherit; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr)); gap:16px; margin-top:16px; }
+    .scard { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; cursor:pointer; transition:border-color .15s, transform .15s; display:flex; flex-direction:column; gap:6px; }
+    .scard:hover { border-color:var(--purple); transform:translateY(-2px); }
+    .live-pill { display:inline-block; background:var(--red); color:#fff; font-size:0.72rem; font-weight:800; padding:2px 8px; border-radius:4px; letter-spacing:0.5px; }
+    .off-pill { display:inline-block; background:#3a3a40; color:var(--muted); font-size:0.72rem; font-weight:700; padding:2px 8px; border-radius:4px; }
+    .stage { display:grid; grid-template-columns:1fr 340px; gap:16px; margin-top:16px; }
+    @media (max-width:900px) { .stage { grid-template-columns:1fr; } }
+    .video-box { background:#000; border-radius:10px; overflow:hidden; border:1px solid var(--border); aspect-ratio:16/9; display:flex; align-items:center; justify-content:center; position:relative; }
+    video { width:100%; height:100%; object-fit:contain; }
+    .chat-panel { background:var(--panel); border:1px solid var(--border); border-radius:10px; display:flex; flex-direction:column; height:520px; }
+    .chat-log { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; font-size:0.88rem; }
+    .chat-input-bar { display:flex; gap:6px; padding:10px; border-top:1px solid var(--border); }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:16px; }
+    .hidden { display:none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🟣 PirateLive <span style="font-size:0.78rem;color:var(--muted);font-weight:600;">P2P WebRTC Live Streaming</span></div>
+    <div class="nav">
+      <span style="color:var(--muted);font-size:0.85rem;">@__PIRATE_HANDLE__</span>
+      <a href="/">Swarm Spaces</a>
+      <a href="/portal">Gateway</a>
+      <a href="/apps/forge">PirateForge</a>
+      <a href="/apps/tube">PirateTube</a>
+      <a href="/apps/stash">TreasureStash</a>
+      <a href="/apps/cove">The Cove</a>
+      <a href="/apps/sound">SoundWave</a>
+    </div>
+  </header>
+  <main>
+    <div id="dir-view">
+      <div class="card" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <input id="go-title" placeholder="Stream title (e.g. Late Night Rust Hacking)" style="flex:2;min-width:200px;" />
+        <select id="go-cat">
+          <option>Gaming</option>
+          <option>Software Dev</option>
+          <option>Music</option>
+          <option>Just Chatting</option>
+        </select>
+        <button class="btn" id="btn-go-screen">🖥 Go Live (Screen)</button>
+        <button class="btn secondary" id="btn-go-cam">📷 Go Live (Camera)</button>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" id="live-tab-all">📡 All Channels</button>
+        <button class="tab-btn" id="live-tab-subs">💜 Subscriptions (<span id="live-sub-count">0</span>)</button>
+        <div style="flex:1;"></div>
+        <button class="tab-btn" id="btn-live-reset-algo" style="color:#fbbf24;border-color:rgba(245,158,11,0.35);">♻️ Reset Algorithm</button>
+        <a class="tab-btn" href="/apps/curation" style="text-decoration:none;">🎛️ Content Filters</a>
+      </div>
+      <div id="live-subs-strip" class="sub-strip hidden"></div>
+      <h3 id="streams-heading" style="margin-top:16px;">Live &amp; Recent Channels on Swarm</h3>
+      <div class="grid" id="streams-grid">Scanning swarm...</div>
+    </div>
+
+    <div id="room-view" class="hidden">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button class="btn secondary" id="btn-leave-room">← Directory</button>
+          <span class="live-pill" id="room-status-pill">LIVE</span>
+          <strong id="room-title" style="font-size:1.1rem;"></strong>
+          <span id="room-host" style="color:var(--muted);font-size:0.9rem;"></span>
+          <span id="room-followers" style="color:var(--muted);font-size:0.82rem;"></span>
+          <button class="btn hidden" id="btn-room-subscribe" style="padding:6px 12px;font-size:0.82rem;">💜 Subscribe</button>
+          <button class="btn secondary hidden" id="btn-room-tag-nsfw" style="padding:6px 10px;font-size:0.78rem;color:#fca5a5;">🔞 Tag NSFW</button>
+          <button class="btn secondary hidden" id="btn-room-mute" style="padding:6px 10px;font-size:0.78rem;">🔇 Mute Locally</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn secondary hidden" id="btn-unmute">🔊 Unmute Audio</button>
+          <button class="btn secondary hidden" id="btn-retry-watch">🔄 Reconnect Stream</button>
+          <button class="btn danger hidden" id="btn-stop-broadcast">⏹ End Broadcast</button>
+        </div>
+      </div>
+      <div class="stage">
+        <div>
+          <div class="video-box">
+            <video id="live-video" autoplay playsinline controls></video>
+          </div>
+          <div id="rtc-status" style="color:var(--muted);font-size:0.84rem;margin-top:8px;">Ready.</div>
+        </div>
+        <div class="chat-panel">
+          <div style="padding:10px 12px;border-bottom:1px solid var(--border);font-weight:700;">💬 Live Stream Chat</div>
+          <div class="chat-log" id="live-chat-log"></div>
+          <div class="chat-input-bar">
+            <input id="live-chat-input" placeholder="Send a signed message..." style="flex:1;" />
+            <button class="btn" id="btn-live-chat-send">Chat</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const MY_HANDLE = '__PIRATE_HANDLE__';
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#x27;');
+    const ICE_CFG = { iceServers: [{ urls: `stun:${window.location.hostname}:3478` }, { urls: 'stun:stun.l.google.com:19302' }] };
+
+    let currentStreams = [];
+    let liveActiveTab = 'all';
+    let activeRoom = null;
+    let isBroadcaster = false;
+    let localStream = null;
+    let peers = {};
+    let pendingIce = {};
+    let processedSignals = new Set();
+    let signalTimer = null;
+    let heartbeatTimer = null;
+    let chatTimer = null;
+    let joinRetryTimer = null;
+    let viewerConnected = false;
+    let lastSignalTs = 0;
+
+    async function loadLiveSubscriptions() {
+      const res = await fetch('/api/live/subscriptions');
+      const data = await res.json();
+      const subs = data.subscriptions || [];
+      document.getElementById('live-sub-count').textContent = subs.length;
+      const strip = document.getElementById('live-subs-strip');
+      if (liveActiveTab !== 'subs') {
+        strip.classList.add('hidden');
+        return;
+      }
+      strip.classList.remove('hidden');
+      if (subs.length === 0) {
+        strip.innerHTML = '<span style="color:var(--muted);font-size:0.86rem;">No streamer subscriptions yet — click <strong>💜 Subscribe</strong> on any channel!</span>';
+        return;
+      }
+      strip.innerHTML = subs.map(s => `
+        <span class="sub-chip">
+          <span>${s.is_live ? '🔴' : '⚫'}</span>
+          <strong>@${esc(s.streamer_handle)}</strong>
+          <span style="color:var(--muted);font-size:0.76rem;">(${s.follower_count})</span>
+        </span>
+      `).join('');
+    }
+
+    async function loadStreams() {
+      const url = liveActiveTab === 'subs' ? '/api/live/streams?subscribed=true' : '/api/live/streams';
+      const res = await fetch(url);
+      const data = await res.json();
+      const grid = document.getElementById('streams-grid');
+      currentStreams = data.streams || [];
+      if (currentStreams.length === 0) {
+        grid.innerHTML = liveActiveTab === 'subs'
+          ? '<div style="color:var(--muted);grid-column:1/-1;padding:18px;">No recent broadcasts from your subscribed streamers yet. Subscribe to channels from <strong>All Channels</strong>!</div>'
+          : '<div style="color:var(--muted);grid-column:1/-1;padding:18px;">No broadcasts yet. Start a peer-hosted stream above!</div>';
+        return;
+      }
+      grid.innerHTML = currentStreams.map((s, idx) => `
+        <div class="scard" onclick="joinAsViewerByIdx(${idx})">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span class="${s.is_live ? 'live-pill' : 'off-pill'}">${s.is_live ? 'LIVE' : 'OFFLINE'}</span>
+            <span style="font-size:0.78rem;color:var(--muted);">${esc(s.category)}</span>
+          </div>
+          <div style="font-weight:700;font-size:1.05rem;">${esc(s.title)}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span style="color:#bf94ff;font-size:0.85rem;">@${esc(s.broadcaster_handle)} · ${s.follower_count || 0} subs</span>
+            <button class="btn ${s.is_subscribed ? 'subscribed' : 'secondary'}" style="padding:4px 10px;font-size:0.74rem;" onclick="event.stopPropagation(); toggleLiveSubByIdx(${idx})">
+              ${s.is_subscribed ? '✓ Subscribed' : '💜 Subscribe'}
+            </button>
+          </div>
+          <div style="margin-top:8px;">
+            <span style="display:inline-block;font-size:0.8rem;font-weight:700;color:${s.is_live ? '#fff' : 'var(--muted)'};background:${s.is_live ? 'var(--purple)' : '#2f2f35'};padding:5px 10px;border-radius:5px;">
+              ${s.is_live ? '▶ Watch Live Stream' : '💬 Open Offline Channel Chat'}
+            </span>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function toggleLiveSubscribe(streamerPubkey, streamerHandle) {
+      const res = await fetch('/api/live/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamer_pubkey: streamerPubkey, streamer_handle: streamerHandle })
+      });
+      const data = await res.json();
+      if (activeRoom && activeRoom.broadcaster_pubkey === streamerPubkey) {
+        activeRoom.is_subscribed = !!data.subscribed;
+        activeRoom.follower_count = data.follower_count || 0;
+        syncRoomSubButton();
+      }
+      await loadLiveSubscriptions();
+      if (!activeRoom) await loadStreams();
+    }
+
+    function toggleLiveSubByIdx(idx) {
+      const s = currentStreams[idx];
+      if (s && s.broadcaster_pubkey) {
+        toggleLiveSubscribe(s.broadcaster_pubkey, s.broadcaster_handle);
+      }
+    }
+
+    function syncRoomSubButton() {
+      const btn = document.getElementById('btn-room-subscribe');
+      const nsfwBtn = document.getElementById('btn-room-tag-nsfw');
+      const muteBtn = document.getElementById('btn-room-mute');
+      const fol = document.getElementById('room-followers');
+      if (!activeRoom) return;
+      const cnt = activeRoom.follower_count || 0;
+      fol.textContent = `${cnt} subscriber${cnt === 1 ? '' : 's'}`;
+      if (isBroadcaster || !activeRoom.broadcaster_pubkey) {
+        btn.classList.add('hidden');
+        nsfwBtn.classList.add('hidden');
+        muteBtn.classList.add('hidden');
+      } else {
+        btn.classList.remove('hidden');
+        nsfwBtn.classList.remove('hidden');
+        muteBtn.classList.remove('hidden');
+        btn.textContent = activeRoom.is_subscribed ? '✓ Subscribed' : '💜 Subscribe';
+        btn.className = activeRoom.is_subscribed ? 'btn subscribed' : 'btn';
+      }
+    }
+
+    function joinAsViewerByIdx(idx) {
+      if (currentStreams[idx]) {
+        joinAsViewer(currentStreams[idx]);
+      }
+    }
+
+    async function sendSig(toHandle, type, payload) {
+      if (!activeRoom) return;
+      await fetch('/api/call/signal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          call_id: activeRoom.call_room,
+          from_handle: MY_HANDLE,
+          to_handle: toHandle,
+          signal_type: type,
+          payload: typeof payload === 'string' ? payload : JSON.stringify(payload)
+        })
+      });
+    }
+
+    async function startBroadcast(useScreen) {
+      const title = document.getElementById('go-title').value.trim() || `${MY_HANDLE}'s Live Stream`;
+      const category = document.getElementById('go-cat').value;
+      try {
+        if (useScreen) {
+          try {
+            localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+          } catch (_) {
+            localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          }
+        } else {
+          localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        }
+      } catch (e) {
+        alert('Media capture denied: ' + e.message);
+        return;
+      }
+      const res = await fetch('/api/live/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, category })
+      });
+      const info = await res.json();
+      isBroadcaster = true;
+      activeRoom = { ...info, is_live: true, broadcaster_handle: MY_HANDLE };
+      openRoomUI();
+      const vid = document.getElementById('live-video');
+      vid.srcObject = localStream;
+      vid.muted = true;
+      vid.play().catch(() => {});
+      document.getElementById('btn-stop-broadcast').classList.remove('hidden');
+      document.getElementById('btn-retry-watch').classList.add('hidden');
+      document.getElementById('btn-unmute').classList.add('hidden');
+      document.getElementById('rtc-status').textContent = 'Broadcasting live over P2P WebRTC. Waiting for viewers...';
+
+      const vTrack = localStream.getVideoTracks()[0];
+      if (vTrack) {
+        vTrack.onended = () => {
+          if (isBroadcaster && activeRoom) leaveRoom(true);
+        };
+      }
+
+      heartbeatTimer = setInterval(() => {
+        fetch('/api/live/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title, category })
+        }).catch(() => {});
+      }, 60000);
+      startPolling();
+    }
+
+    async function requestStreamFromHost() {
+      if (!activeRoom || isBroadcaster) return;
+      const nonce = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      document.getElementById('rtc-status').textContent = `Requesting P2P WebRTC stream from @${activeRoom.broadcaster_handle}...`;
+      await sendSig(activeRoom.broadcaster_handle, 'viewer_join', { nonce });
+    }
+
+    async function joinAsViewer(stream) {
+      isBroadcaster = false;
+      viewerConnected = false;
+      activeRoom = stream;
+      openRoomUI();
+      document.getElementById('btn-stop-broadcast').classList.add('hidden');
+      document.getElementById('btn-unmute').classList.add('hidden');
+      document.getElementById('btn-retry-watch').classList.remove('hidden');
+      if (!stream.is_live) {
+        document.getElementById('rtc-status').textContent = `@${stream.broadcaster_handle} is currently offline. You can still use stream chat or click Reconnect when they go live.`;
+        startPolling();
+        return;
+      }
+      startPolling();
+      await requestStreamFromHost();
+      let retries = 0;
+      clearInterval(joinRetryTimer);
+      joinRetryTimer = setInterval(() => {
+        if (!activeRoom || viewerConnected || retries >= 5) {
+          clearInterval(joinRetryTimer);
+          return;
+        }
+        retries += 1;
+        requestStreamFromHost().catch(() => {});
+      }, 3000);
+    }
+
+    function openRoomUI() {
+      processedSignals.clear();
+      pendingIce = {};
+      document.getElementById('dir-view').classList.add('hidden');
+      document.getElementById('room-view').classList.remove('hidden');
+      document.getElementById('room-title').textContent = activeRoom.title;
+      document.getElementById('room-host').textContent = '@' + activeRoom.broadcaster_handle;
+      syncRoomSubButton();
+      const pill = document.getElementById('room-status-pill');
+      pill.textContent = activeRoom.is_live ? 'LIVE' : 'OFFLINE';
+      pill.className = activeRoom.is_live ? 'live-pill' : 'off-pill';
+      const vid = document.getElementById('live-video');
+      vid.srcObject = null;
+      lastSignalTs = Math.max(0, Math.floor(Date.now() / 1000) - 10);
+      loadChat();
+      clearInterval(chatTimer);
+      chatTimer = setInterval(loadChat, 2500);
+    }
+
+    function startPolling() {
+      clearInterval(signalTimer);
+      const pollOnce = async () => {
+        if (!activeRoom) return;
+        try {
+          const res = await fetch(`/api/call/poll?call_id=${encodeURIComponent(activeRoom.call_room)}&handle=${encodeURIComponent(MY_HANDLE)}&since=${lastSignalTs}`);
+          const sigs = await res.json();
+          for (const s of sigs) {
+            if (s.from_handle === MY_HANDLE) continue;
+            const sigKey = `${s.timestamp}|${s.from_handle}|${s.to_handle}|${s.signal_type}|${s.payload}`;
+            if (processedSignals.has(sigKey)) continue;
+            processedSignals.add(sigKey);
+            if (s.timestamp > lastSignalTs) lastSignalTs = s.timestamp;
+
+            if (isBroadcaster && s.signal_type === 'viewer_join') {
+              await createBroadcasterPeer(s.from_handle);
+            } else if (!isBroadcaster && s.signal_type === 'offer') {
+              clearInterval(joinRetryTimer);
+              await handleViewerOffer(s.from_handle, JSON.parse(s.payload));
+            } else if (isBroadcaster && s.signal_type === 'answer') {
+              const pc = peers[s.from_handle];
+              if (pc && pc.signalingState === 'have-local-offer') {
+                await pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(s.payload)));
+                await flushPendingIce(s.from_handle, pc);
+              }
+            } else if (s.signal_type === 'ice') {
+              const cand = JSON.parse(s.payload);
+              const pc = peers[s.from_handle];
+              if (pc && pc.remoteDescription) {
+                try { await pc.addIceCandidate(new RTCIceCandidate(cand)); } catch {}
+              } else {
+                if (!pendingIce[s.from_handle]) pendingIce[s.from_handle] = [];
+                pendingIce[s.from_handle].push(cand);
+              }
+            }
+          }
+        } catch {}
+      };
+      pollOnce();
+      signalTimer = setInterval(pollOnce, 1000);
+    }
+
+    async function flushPendingIce(peerHandle, pc) {
+      const queued = pendingIce[peerHandle] || [];
+      delete pendingIce[peerHandle];
+      for (const cand of queued) {
+        try { await pc.addIceCandidate(new RTCIceCandidate(cand)); } catch {}
+      }
+    }
+
+    async function createBroadcasterPeer(viewer) {
+      if (!localStream) return;
+      if (peers[viewer]) {
+        try { peers[viewer].close(); } catch {}
+      }
+      pendingIce[viewer] = [];
+      const pc = new RTCPeerConnection(ICE_CFG);
+      peers[viewer] = pc;
+      localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+      pc.onicecandidate = e => { if (e.candidate) sendSig(viewer, 'ice', e.candidate); };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          delete peers[viewer];
+        }
+        const activeCount = Object.keys(peers).length;
+        document.getElementById('rtc-status').textContent = activeCount > 0
+          ? `Broadcasting live P2P to ${activeCount} viewer(s).`
+          : 'Broadcasting live over P2P WebRTC. Waiting for viewers...';
+      };
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await sendSig(viewer, 'offer', offer);
+      document.getElementById('rtc-status').textContent = `Sending P2P WebRTC stream to @${viewer} (${Object.keys(peers).length} viewer(s))...`;
+    }
+
+    async function handleViewerOffer(host, offer) {
+      if (peers[host]) {
+        try { peers[host].close(); } catch {}
+      }
+      const pc = new RTCPeerConnection(ICE_CFG);
+      peers[host] = pc;
+      pc.ontrack = e => {
+        viewerConnected = true;
+        clearInterval(joinRetryTimer);
+        const vid = document.getElementById('live-video');
+        if (e.streams && e.streams[0]) {
+          vid.srcObject = e.streams[0];
+        } else {
+          if (!vid.srcObject) vid.srcObject = new MediaStream();
+          vid.srcObject.addTrack(e.track);
+        }
+        vid.muted = false;
+        vid.play().then(() => {
+          document.getElementById('btn-unmute').classList.add('hidden');
+          document.getElementById('rtc-status').textContent = `Connected directly P2P to @${host}!`;
+        }).catch(() => {
+          vid.muted = true;
+          vid.play().catch(() => {});
+          document.getElementById('btn-unmute').classList.remove('hidden');
+          document.getElementById('rtc-status').textContent = `Connected directly P2P to @${host}! (Muted by browser autoplay policy — click Unmute Audio)`;
+        });
+      };
+      pc.onicecandidate = e => { if (e.candidate) sendSig(host, 'ice', e.candidate); };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          viewerConnected = true;
+          document.getElementById('rtc-status').textContent = `Connected directly P2P to @${host}!`;
+        } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          viewerConnected = false;
+          document.getElementById('rtc-status').textContent = `WebRTC connection ${pc.connectionState}. Click Reconnect Stream to retry.`;
+        }
+      };
+      await pc.setRemoteDescription(new RTCSessionDescription(offer));
+      await flushPendingIce(host, pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await sendSig(host, 'answer', answer);
+      document.getElementById('rtc-status').textContent = `WebRTC handshake sent to @${host}; negotiating direct P2P media...`;
+    }
+
+    async function leaveRoom(stopStream) {
+      clearInterval(signalTimer); clearInterval(heartbeatTimer); clearInterval(chatTimer); clearInterval(joinRetryTimer);
+      Object.values(peers).forEach(pc => { try { pc.close(); } catch {} });
+      peers = {};
+      pendingIce = {};
+      processedSignals.clear();
+      viewerConnected = false;
+      if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+      const vid = document.getElementById('live-video');
+      vid.srcObject = null;
+      if (stopStream && activeRoom) {
+        await fetch('/api/live/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stream_key: activeRoom.stream_key })
+        }).catch(() => {});
+      }
+      activeRoom = null;
+      isBroadcaster = false;
+      document.getElementById('room-view').classList.add('hidden');
+      document.getElementById('dir-view').classList.remove('hidden');
+      loadStreams();
+    }
+
+    async function loadChat() {
+      if (!activeRoom) return;
+      const res = await fetch(`/api/messages?channel=${encodeURIComponent(activeRoom.chat_channel)}&limit=50`);
+      const data = await res.json();
+      const log = document.getElementById('live-chat-log');
+      log.innerHTML = (data.messages || []).map(m => `<div><strong style="color:#bf94ff;">@${esc(m.author_handle)}</strong>: ${esc(m.content)}</div>`).join('');
+      log.scrollTop = log.scrollHeight;
+    }
+
+    async function sendChat() {
+      const inp = document.getElementById('live-chat-input');
+      if (!inp.value.trim() || !activeRoom) return;
+      const fd = new FormData();
+      fd.append('channel', activeRoom.chat_channel);
+      fd.append('content', inp.value.trim());
+      await fetch('/board/post', { method: 'POST', body: fd });
+      inp.value = '';
+      loadChat();
+    }
+
+    document.getElementById('live-tab-all').onclick = () => {
+      liveActiveTab = 'all';
+      document.getElementById('live-tab-all').classList.add('active');
+      document.getElementById('live-tab-subs').classList.remove('active');
+      document.getElementById('streams-heading').textContent = 'Live & Recent Channels on Swarm';
+      loadLiveSubscriptions();
+      loadStreams();
+    };
+    document.getElementById('live-tab-subs').onclick = () => {
+      liveActiveTab = 'subs';
+      document.getElementById('live-tab-subs').classList.add('active');
+      document.getElementById('live-tab-all').classList.remove('active');
+      document.getElementById('streams-heading').textContent = 'Subscribed Channels';
+      loadLiveSubscriptions();
+      loadStreams();
+    };
+    document.getElementById('btn-live-reset-algo').onclick = async () => {
+      await fetch('/api/curation/algo/reset', { method: 'POST' });
+      loadStreams();
+    };
+    document.getElementById('btn-room-tag-nsfw').onclick = async () => {
+      if (!activeRoom || !activeRoom.stream_key) return;
+      await fetch('/api/curation/tag', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_id: activeRoom.stream_key, tag: 'nsfw' })
+      });
+      document.getElementById('rtc-status').textContent = 'Signed collaborative NSFW tag broadcasted to swarm.';
+    };
+    document.getElementById('btn-room-mute').onclick = async () => {
+      if (!activeRoom || !activeRoom.broadcaster_pubkey) return;
+      await fetch('/api/curation/mute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pubkey: activeRoom.broadcaster_pubkey,
+          handle: activeRoom.broadcaster_handle,
+          muted: true
+        })
+      });
+      leaveRoom(false);
+    };
+    document.getElementById('btn-room-subscribe').onclick = () => {
+      if (activeRoom && activeRoom.broadcaster_pubkey) {
+        toggleLiveSubscribe(activeRoom.broadcaster_pubkey, activeRoom.broadcaster_handle);
+      }
+    };
+    document.getElementById('btn-go-screen').onclick = () => startBroadcast(true);
+    document.getElementById('btn-go-cam').onclick = () => startBroadcast(false);
+    document.getElementById('btn-stop-broadcast').onclick = () => leaveRoom(true);
+    document.getElementById('btn-leave-room').onclick = () => leaveRoom(isBroadcaster);
+    document.getElementById('btn-retry-watch').onclick = () => requestStreamFromHost();
+    document.getElementById('btn-unmute').onclick = () => {
+      const vid = document.getElementById('live-video');
+      vid.muted = false;
+      vid.play().catch(() => {});
+      document.getElementById('btn-unmute').classList.add('hidden');
+    };
+    document.getElementById('btn-live-chat-send').onclick = sendChat;
+    document.getElementById('live-chat-input').onkeydown = e => { if (e.key === 'Enter') sendChat(); };
+    loadLiveSubscriptions();
+    loadStreams();
+    setInterval(() => { if (!activeRoom) { loadLiveSubscriptions(); loadStreams(); } }, 8000);
+  </script>
+</body>
+</html>
