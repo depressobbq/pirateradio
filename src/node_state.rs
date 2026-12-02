@@ -57,6 +57,7 @@ pub struct NodeState {
     pub public_addr: Option<String>,
     pub anonymous_mode: bool,
     pub public_gateway: bool,
+    pub started_at: u64,
     pub clock: VectorClock,
     pub transport: Option<Arc<TcpTransportAdapter>>,
     pub transport_hub: Arc<TransportHub>,
@@ -124,6 +125,10 @@ impl NodeState {
             public_addr: None,
             anonymous_mode: false,
             public_gateway: false,
+            started_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
             clock,
             transport: None,
             transport_hub: Arc::new(TransportHub::new()),

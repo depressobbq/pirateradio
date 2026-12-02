@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
-# Pirate Radio v0.1.1 — Release Packaging Script
+# Pirate Radio v0.1.2 — Release Packaging Script
 # Produces:
-#   1. dist/pirate-radio-v0.1.1-linux-x86_64              (raw headless Linux server binary)
-#   2. dist/pirate-radio-v0.1.1-linux-x86_64-server.tar.gz (server bundle + systemd + config)
-#   3. dist/Pirate_Radio-0.1.1-x86_64.AppImage            (desktop Linux AppImage, auto-opens browser)
-#   4. dist/pirate-radio-v0.1.1-windows-x86_64.exe        (raw Windows desktop executable)
-#   5. dist/pirate-radio-v0.1.1-windows-x86_64.zip        (Windows desktop bundle + launchers + config)
+#   1. dist/pirate-radio-v0.1.2-linux-x86_64              (raw headless Linux server binary, zero GUI deps)
+#   2. dist/pirate-radio-v0.1.2-linux-x86_64-server.tar.gz (headless server bundle + systemd + config)
+#   3. dist/Pirate_Radio-0.1.2-x86_64.AppImage            (Linux desktop AppImage: Blinkenlights GUI + system tray)
+#   4. dist/pirate-radio-v0.1.2-windows-x86_64.exe        (raw Windows CLI/headless executable)
+#   5. dist/pirate-radio-v0.1.2-windows-x86_64.zip        (Windows desktop bundle: Blinkenlights GUI + system tray + node)
 #   6. dist/SHA256SUMS.txt                                (verified SHA-256 checksums)
 
 set -euo pipefail
 
-VERSION="${VERSION:-0.1.1}"
+VERSION="${VERSION:-0.1.2}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 LINUX_BIN="$ROOT_DIR/target/release/pirate-radio"
+LINUX_DESKTOP_BIN="$ROOT_DIR/target/release/pirate-radio-desktop"
 WIN_BIN="$ROOT_DIR/target/x86_64-pc-windows-gnu/release/pirate-radio.exe"
+WIN_DESKTOP_BIN="$ROOT_DIR/target/x86_64-pc-windows-gnu/release/pirate-radio-desktop.exe"
 RUNTIME_BIN="${APPIMAGE_RUNTIME:-/tmp/appimage-runtime-x86_64}"
 
 rm -rf "$DIST_DIR"
@@ -51,12 +53,18 @@ if [ ! -f "$RUNTIME_BIN" ]; then
     echo "Missing AppImage Type 2 runtime at $RUNTIME_BIN" >&2
     exit 1
 fi
+if [ ! -x "$LINUX_DESKTOP_BIN" ]; then
+    echo "Missing Linux desktop GUI binary at $LINUX_DESKTOP_BIN (run: cargo build --release -p pirate-radio-desktop)" >&2
+    exit 1
+fi
 
 APPDIR="$DIST_DIR/Pirate_Radio.AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/pirate-radio" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 
 cp "$LINUX_BIN" "$APPDIR/usr/bin/pirate-radio"
 chmod +x "$APPDIR/usr/bin/pirate-radio"
+cp "$LINUX_DESKTOP_BIN" "$APPDIR/usr/bin/pirate-radio-desktop"
+chmod +x "$APPDIR/usr/bin/pirate-radio-desktop"
 cp "$ROOT_DIR/config.toml" "$APPDIR/usr/share/pirate-radio/config.toml"
 cp "$ROOT_DIR/LICENSE" "$APPDIR/usr/share/pirate-radio/LICENSE"
 cp "$ROOT_DIR/README.md" "$APPDIR/usr/share/pirate-radio/README.md"
@@ -102,40 +110,13 @@ cat > "$APPDIR/AppRun" <<'EOF'
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 
-# If invoked with explicit CLI/server arguments, run directly in current directory
+# If invoked with explicit CLI/server arguments, run the headless node directly
 if [ "$#" -gt 0 ]; then
     exec "$HERE/usr/bin/pirate-radio" "$@"
 fi
 
-# Desktop launch: keep mutable node vault & identity cleanly in XDG user data dir
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/pirate-radio"
-mkdir -p "$DATA_DIR"
-if [ ! -f "$DATA_DIR/config.toml" ]; then
-    cp "$HERE/usr/share/pirate-radio/config.toml" "$DATA_DIR/config.toml"
-fi
-cd "$DATA_DIR"
-
-# Start node in background, open Swarm Spaces in default browser, then wait cleanly
-"$HERE/usr/bin/pirate-radio" &
-NODE_PID=$!
-trap 'kill "$NODE_PID" 2>/dev/null || true' INT TERM EXIT
-
-for _ in $(seq 1 30); do
-    if ! kill -0 "$NODE_PID" 2>/dev/null; then
-        wait "$NODE_PID"
-        exit $?
-    fi
-    if (echo > /dev/tcp/127.0.0.1/8080) 2>/dev/null; then
-        break
-    fi
-    sleep 0.25
-done
-
-if command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "http://127.0.0.1:8080/" >/dev/null 2>&1 || true
-fi
-
-wait "$NODE_PID"
+# Desktop launch: open the native Blinkenlights status window & system tray
+exec "$HERE/usr/bin/pirate-radio-desktop"
 EOF
 chmod +x "$APPDIR/AppRun"
 
@@ -154,24 +135,25 @@ if [ ! -f "$WIN_BIN" ]; then
     echo "Missing Windows release binary at $WIN_BIN" >&2
     exit 1
 fi
+if [ ! -f "$WIN_DESKTOP_BIN" ]; then
+    echo "Missing Windows desktop GUI binary at $WIN_DESKTOP_BIN" >&2
+    exit 1
+fi
 
 cp "$WIN_BIN" "$DIST_DIR/pirate-radio-v${VERSION}-windows-x86_64.exe"
 
 WIN_STAGE="$DIST_DIR/stage_windows/pirate-radio-v${VERSION}-windows-x86_64"
 mkdir -p "$WIN_STAGE"
+cp "$WIN_DESKTOP_BIN" "$WIN_STAGE/pirate-radio-desktop.exe"
 cp "$WIN_BIN" "$WIN_STAGE/pirate-radio.exe"
 cp "$ROOT_DIR/config.toml" "$WIN_STAGE/"
 cp "$ROOT_DIR/LICENSE" "$WIN_STAGE/"
 cp "$ROOT_DIR/README.md" "$WIN_STAGE/"
 
-# Desktop double-click launcher for Windows that starts pirate-radio.exe and opens the browser
+# Convenience double-click launcher that starts the native Blinkenlights status window & system tray
 cat > "$WIN_STAGE/Launch Pirate Radio.bat" <<'EOF'
 @echo off
-cd /d "%~dp0"
-echo Starting Pirate Radio Sovereign Node...
-start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8080/"
-"%~dp0pirate-radio.exe" %*
-pause
+start "" "%~dp0pirate-radio-desktop.exe" %*
 EOF
 
 python3 - "$DIST_DIR/stage_windows" "$DIST_DIR/pirate-radio-v${VERSION}-windows-x86_64.zip" <<'PYEOF'

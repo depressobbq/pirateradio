@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing git tag to build and publish (e.g. v0.1.1)'
+        description: 'Existing git tag to build and publish (e.g. v0.1.2)'
         required: true
-        default: 'v0.1.1'
+        default: 'v0.1.2'
         type: string
 
 permissions:
@@ -63,23 +63,26 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-      - name: Build Linux x86_64 release binary (glibc 2.35 compatible)
-        run: cargo build --release
+      - name: Build Linux x86_64 release binaries (headless node + desktop status window)
+        run: cargo build --release -p pirate-radio -p pirate-radio-desktop
 
-      - name: Cross-compile Windows x86_64 release executable
+      - name: Cross-compile Windows x86_64 release executables (headless node + desktop status window)
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-win32
           CC_x86_64_pc_windows_gnu: x86_64-w64-mingw32-gcc-win32
           AR_x86_64_pc_windows_gnu: x86_64-w64-mingw32-ar
-        run: cargo build --release --target x86_64-pc-windows-gnu
+        run: cargo build --release --target x86_64-pc-windows-gnu -p pirate-radio -p pirate-radio-desktop
 
-      - name: Verify Windows executable is standalone (no non-system MinGW DLLs)
+      - name: Verify Windows executables are standalone (no non-system MinGW DLLs)
         run: |
-          x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-gnu/release/pirate-radio.exe | grep "DLL Name:"
-          if x86_64-w64-mingw32-objdump -p target/x86_64-pc-windows-gnu/release/pirate-radio.exe | grep -iE 'libgcc|libwinpthread|libstdc'; then
-            echo "ERROR: Windows binary has non-system MinGW DLL dependencies!" >&2
-            exit 1
-          fi
+          for exe in target/x86_64-pc-windows-gnu/release/pirate-radio.exe target/x86_64-pc-windows-gnu/release/pirate-radio-desktop.exe; do
+            echo "=== Checking DLL imports for $exe ==="
+            x86_64-w64-mingw32-objdump -p "$exe" | grep "DLL Name:"
+            if x86_64-w64-mingw32-objdump -p "$exe" | grep -iE 'libgcc|libwinpthread|libstdc'; then
+              echo "ERROR: $exe has non-system MinGW DLL dependencies!" >&2
+              exit 1
+            fi
+          done
 
       - name: Download AppImage Type 2 runtime
         run: |

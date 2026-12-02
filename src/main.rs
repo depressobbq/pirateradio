@@ -241,7 +241,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!("===========================================================");
-    println!("                PIRATE RADIO NODE v0.1.1                   ");
+    println!("                PIRATE RADIO NODE v0.1.2                   ");
     println!("        Unstoppable Peer-to-Peer Censorship Resistance     ");
     println!("===========================================================");
 

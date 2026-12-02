@@ -170,6 +170,10 @@ pub struct TcpTransportAdapter {
     tx: broadcast::Sender<TransportEvent>,
     /// Persistent full-duplex encrypted TCP pool (stores BOTH outbound & inbound CGNAT connections).
     pool: PeerPool,
+    tx_frames: Arc<AtomicU64>,
+    rx_frames: Arc<AtomicU64>,
+    last_tx_ms: Arc<AtomicU64>,
+    last_rx_ms: Arc<AtomicU64>,
     shutdown_tx: watch::Sender<bool>,
     task_handles: Vec<tokio::task::AbortHandle>,
 }
@@ -204,11 +208,17 @@ impl TcpTransportAdapter {
         let (tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let pool: PeerPool = Arc::new(Mutex::new(HashMap::new()));
+        let tx_frames = Arc::new(AtomicU64::new(0));
+        let rx_frames = Arc::new(AtomicU64::new(0));
+        let last_tx_ms = Arc::new(AtomicU64::new(0));
+        let last_rx_ms = Arc::new(AtomicU64::new(0));
         let mut task_handles = Vec::new();
 
         // 1. Accept incoming full-duplex encrypted TCP connections (supports CGNAT / zero-port-forward peers)
         let tx_clone = tx.clone();
         let pool_accept = Arc::clone(&pool);
+        let rx_frames_accept = Arc::clone(&rx_frames);
+        let last_rx_accept = Arc::clone(&last_rx_ms);
         let mut accept_shutdown_rx = shutdown_rx.clone();
         let tcp_accept_task = tokio::spawn(async move {
             loop {
@@ -221,6 +231,8 @@ impl TcpTransportAdapter {
                             let _ = socket.set_nodelay(true);
                             let tx_inner = tx_clone.clone();
                             let pool_inner = Arc::clone(&pool_accept);
+                            let rx_f_inner = Arc::clone(&rx_frames_accept);
+                            let last_rx_inner = Arc::clone(&last_rx_accept);
                             let mut conn_shutdown_rx = accept_shutdown_rx.clone();
                             tokio::spawn(async move {
                                 // Forward-secret X25519 + BLAKE3-AEAD transport handshake (PRX1)
@@ -288,6 +300,8 @@ impl TcpTransportAdapter {
                                     write_handle,
                                     pool_inner,
                                     tx_inner,
+                                    rx_f_inner,
+                                    last_rx_inner,
                                     conn_shutdown_rx,
                                     true,
                                 )
@@ -381,9 +395,29 @@ impl TcpTransportAdapter {
             instance_id,
             tx,
             pool,
+            tx_frames,
+            rx_frames,
+            last_tx_ms,
+            last_rx_ms,
             shutdown_tx,
             task_handles,
         })
+    }
+
+    pub fn traffic_counters(&self) -> (u64, u64, u64, u64) {
+        (
+            self.tx_frames.load(Ordering::Relaxed),
+            self.rx_frames.load(Ordering::Relaxed),
+            self.last_tx_ms.load(Ordering::Relaxed),
+            self.last_rx_ms.load(Ordering::Relaxed),
+        )
+    }
+
+    fn now_millis() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -395,6 +429,8 @@ impl TcpTransportAdapter {
         write_handle: Arc<Mutex<EncryptedPeerWriter>>,
         pool: PeerPool,
         tx_inner: broadcast::Sender<TransportEvent>,
+        rx_frames: Arc<AtomicU64>,
+        last_rx_ms: Arc<AtomicU64>,
         mut conn_shutdown_rx: watch::Receiver<bool>,
         register_advertised_aliases: bool,
     ) {
@@ -428,6 +464,8 @@ impl TcpTransportAdapter {
                 break;
             };
             rx_seq = rx_seq.wrapping_add(1);
+            rx_frames.fetch_add(1, Ordering::Relaxed);
+            last_rx_ms.store(Self::now_millis(), Ordering::Relaxed);
 
             if let Ok(mut event) = serde_json::from_slice::<TransportEvent>(&plaintext) {
                 sanitize_event(&mut event, remote_src.ip());
@@ -561,6 +599,8 @@ impl TcpTransportAdapter {
         // Spawn full-duplex reader on this outbound socket so relays can push events back through CGNAT!
         let pool_clone = Arc::clone(&self.pool);
         let tx_clone = self.tx.clone();
+        let rx_f_clone = Arc::clone(&self.rx_frames);
+        let last_rx_clone = Arc::clone(&self.last_rx_ms);
         let shutdown_rx = self.shutdown_tx.subscribe();
         let wh_clone = Arc::clone(&write_handle);
         tokio::spawn(async move {
@@ -572,6 +612,8 @@ impl TcpTransportAdapter {
                 wh_clone,
                 pool_clone,
                 tx_clone,
+                rx_f_clone,
+                last_rx_clone,
                 shutdown_rx,
                 false,
             )
@@ -625,6 +667,8 @@ impl TransportAdapter for TcpTransportAdapter {
                     .await
                     .is_ok()
                 {
+                    self.tx_frames.fetch_add(1, Ordering::Relaxed);
+                    self.last_tx_ms.store(Self::now_millis(), Ordering::Relaxed);
                     return Ok(());
                 }
                 drop(writer);
@@ -640,6 +684,8 @@ impl TransportAdapter for TcpTransportAdapter {
             let writer_arc = self.connect_full_duplex(*addr).await?;
             let mut writer = writer_arc.lock().await;
             Self::write_encrypted_frame(&mut writer, &payload, *addr).await?;
+            self.tx_frames.fetch_add(1, Ordering::Relaxed);
+            self.last_tx_ms.store(Self::now_millis(), Ordering::Relaxed);
         }
         Ok(())
     }

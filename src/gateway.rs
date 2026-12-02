@@ -288,6 +288,8 @@ pub fn build_router(state: Arc<Mutex<NodeState>>) -> Router {
         .route("/api/storage/sneakernet/import", post(api_storage_sneakernet_import_handler))
         .route("/blob/:cid", get(blob_handler))
         // Domains & Network Peering APIs
+        .route("/api/node/telemetry", get(api_node_telemetry_handler))
+        .route("/api/node/shutdown", post(api_node_shutdown_handler))
         .route("/api/domains", get(api_domains_handler))
         .route("/api/domains/create", post(api_domain_create_handler))
         .route("/api/network/peers", get(api_network_peers_handler))
@@ -368,6 +370,8 @@ fn is_allowed_while_signed_out(path: &str) -> bool {
         || path == "/api/network/peers"
         || path == "/api/network/connect"
         || path == "/api/network/public-nodes"
+        || path == "/api/node/telemetry"
+        || path == "/api/node/shutdown"
 }
 
 fn is_private_endpoint(path: &str) -> bool {
@@ -381,6 +385,7 @@ fn is_private_endpoint(path: &str) -> bool {
         || path.starts_with("/api/bridge")
         || path == "/api/curation/prefs"
         || path.starts_with("/api/notifications")
+        || path == "/api/node/shutdown"
 }
 
 pub async fn gateway_security_middleware(
@@ -3477,6 +3482,135 @@ pub async fn pns_resource_handler(
         root_block.data,
     )
         .into_response()
+}
+
+// ========================================================================= //
+// LIVE NODE TELEMETRY (BLINKENLIGHTS) & GRACEFUL SHUTDOWN                   //
+// ========================================================================= //
+
+pub async fn api_node_telemetry_handler(
+    State(state): State<Arc<Mutex<NodeState>>>,
+) -> impl IntoResponse {
+    let now_secs = crate::devices::now_unix_secs();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+
+    let (
+        signed_in,
+        anonymous_mode,
+        public_gateway,
+        handle,
+        is_linked,
+        device_name,
+        peer_count,
+        tcp_addr,
+        public_addr,
+        tx_frames,
+        rx_frames,
+        last_tx_ms,
+        last_rx_ms,
+        used_bytes,
+        max_bytes,
+        block_count,
+        pns_count,
+        secondary_transports,
+        uptime_secs,
+        pending_pair_count,
+    ) = {
+        let guard = state.lock().unwrap();
+        let (tx_f, rx_f, l_tx, l_rx) = guard
+            .transport
+            .as_ref()
+            .map(|t| t.traffic_counters())
+            .unwrap_or((0, 0, 0, 0));
+        let tcp_a = guard
+            .transport
+            .as_ref()
+            .map(|t| t.local_addr().to_string())
+            .unwrap_or_else(|| "offline".to_string());
+        let st = guard.stats();
+        let max_b = guard.vault.max_capacity_bytes();
+        let root_pk = guard.effective_root_pubkey();
+        let pending_pairs = if guard.signed_in && !guard.is_linked_device() {
+            crate::devices::list_incoming_pair_requests(
+                &guard.vault,
+                &root_pk,
+                &guard.handle,
+                now_secs,
+            )
+            .len()
+        } else {
+            0
+        };
+        (
+            guard.signed_in,
+            guard.anonymous_mode,
+            guard.public_gateway,
+            guard.handle.clone(),
+            guard.is_linked_device(),
+            guard.linked_binding.as_ref().map(|b| b.device_name.clone()),
+            guard.dht.peer_count(),
+            tcp_a,
+            guard.public_addr.clone(),
+            tx_f,
+            rx_f,
+            l_tx,
+            l_rx,
+            st.vault_size_bytes,
+            max_b,
+            st.block_count,
+            st.pns_claim_count,
+            guard.transport_hub.list_descriptors().len(),
+            now_secs.saturating_sub(guard.started_at),
+            pending_pairs,
+        )
+    };
+
+    let lan_ip = crate::stun::discover_lan_ip();
+    let tcp_port = tcp_addr
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse::<u16>().ok())
+        .unwrap_or(9001);
+    let invite_addr = public_addr
+        .clone()
+        .or_else(|| lan_ip.map(|ip| format!("{}:{}", ip, tcp_port)))
+        .unwrap_or_else(|| format!("127.0.0.1:{}", tcp_port));
+
+    Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "signed_in": signed_in,
+        "anonymous_mode": anonymous_mode,
+        "public_gateway": public_gateway,
+        "handle": handle,
+        "is_linked_device": is_linked,
+        "device_name": device_name,
+        "peer_count": peer_count,
+        "tcp_addr": tcp_addr,
+        "invite_addr": invite_addr,
+        "tx_frames": tx_frames,
+        "rx_frames": rx_frames,
+        "tx_active": now_ms.saturating_sub(last_tx_ms) < 1200,
+        "rx_active": now_ms.saturating_sub(last_rx_ms) < 1200,
+        "vault_used_bytes": used_bytes,
+        "vault_max_bytes": max_bytes,
+        "block_count": block_count,
+        "pns_claim_count": pns_count,
+        "secondary_transports": secondary_transports,
+        "uptime_secs": uptime_secs,
+        "pending_pair_requests": pending_pair_count,
+    }))
+}
+
+pub async fn api_node_shutdown_handler() -> impl IntoResponse {
+    println!("[Desktop] Graceful shutdown requested via local control endpoint.");
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        std::process::exit(0);
+    });
+    Json(serde_json::json!({ "success": true, "status": "shutting_down" }))
 }
 
 // ========================================================================= //
